@@ -198,8 +198,33 @@ export function groupProducts(articles: RawArticle[], aliases: Alias[], producto
     if (base) caseByKey.set(k, g);
     gtinByKey.set(k, base ?? g);
   };
+  // A GTIN the platform catalogue gives to one product can never be attached by a secondary source (invoice
+  // observations, alternate keys, retail chains) to keys of ANOTHER model: a typo in an invoice note must not weld
+  // two products together (hermético 1040 ml ↔ sartén rosa 26 cm, dic-2026).
+  const modelOf = (k: string) => (aliasByKey.get(k)?.modelo || stripDots(k) || k).replace(/-1$/, '');
+  const platformOwners = new Map<string, Set<string>>();
+  for (const p of productos) {
+    if (p.activo === false || (p as { source?: string }).source) continue;
+    const g = key(p.gtin);
+    if (!GTIN_RE.test(g)) continue;
+    const base = gtin13FromCase(g) ?? g;
+    platformOwners.set(base, (platformOwners.get(base) ?? new Set<string>()).add(modelOf(key(p.sku_interno))));
+  }
   // catalogue rows come ordered by trust (platform, order lines, SAE alternate keys, observations, retail chains): the first wins
-  for (const p of productos) if (p.activo !== false) adopt(key(p.sku_interno), key(p.gtin));
+  for (const p of productos) {
+    if (p.activo === false) continue;
+    const k = key(p.sku_interno);
+    const g = key(p.gtin);
+    const src = (p as { source?: string }).source;
+    if (src && GTIN_RE.test(g)) {
+      const owners = platformOwners.get(gtin13FromCase(g) ?? g);
+      if (owners && !owners.has(modelOf(k))) {
+        c.errors.push({ ref: k, message: `GTIN ${g} (${src}) es de ${[...owners].join(', ')} en la plataforma; no se adoptó para ${k}` });
+        continue;
+      }
+    }
+    adopt(k, g);
+  }
   for (const l of lineas) adopt(key(l.sku_interno), key(l.gtin));
   const ppcByKey = new Map<string, number>();
   for (const l of lineas) if (num(l.piezas_por_caja) > 1) ppcByKey.set(key(l.sku_interno), num(l.piezas_por_caja));

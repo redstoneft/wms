@@ -34,4 +34,27 @@ describe('groupProducts with case codes', () => {
     expect(products).toHaveLength(1);
     expect(products[0]).toMatchObject({ gtin: '7500462717124', caseGtins: ['17500462717121'] });
   });
+  it('a GTIN owned by a platform product is not adopted from a secondary source for keys of another model', () => {
+    const c = counters() as never;
+    const products = groupProducts(
+      [art('464248'), art('HVB1040A-1'), art('SCMB26TR'), art('SCMB26TR-1'), art('.SCMB26TR')],
+      [{ cve_art: '464248', modelo: 'HVB1040A', capa: 'CAJA' }, { cve_art: 'HVB1040A-1', modelo: 'HVB1040A', capa: 'PIEZA' }, { cve_art: 'SCMB26TR-1', modelo: 'SCMB26TR', capa: 'PIEZA' }, { cve_art: '.SCMB26TR', modelo: 'SCMB26TR', capa: 'CAJA' }],
+      [
+        { sku_interno: '464248', gtin: '7500462718459', activo: true },
+        { sku_interno: 'HVB1040A-1', gtin: '7500462718459', activo: true },
+        // an invoice observation typed the container's GTIN on the pan's lines
+        { sku_interno: 'SCMB26TR-1', gtin: '7500462718459', activo: true, source: 'observaciones' } as never,
+        { sku_interno: '.SCMB26TR', gtin: '7500462718459', activo: true, source: 'observaciones' } as never,
+      ],
+      [],
+      c,
+    );
+    expect(products).toHaveLength(2);
+    const box = products.find((p) => p.gtin === '7500462718459')!;
+    expect(box.keys.map((k) => k.key).sort()).toEqual(['464248', 'HVB1040A-1']);
+    const pan = products.find((p) => p.code === 'SCMB26TR')!;
+    expect(pan.gtin).toBeNull();
+    expect(pan.keys.map((k) => k.key).sort()).toEqual(['.SCMB26TR', 'SCMB26TR', 'SCMB26TR-1']);
+    expect((c as unknown as { errors: { ref: string }[] }).errors.map((e) => e.ref).sort()).toEqual(['.SCMB26TR', 'SCMB26TR-1']);
+  });
 });
