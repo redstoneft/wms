@@ -34,6 +34,7 @@ const REQUIRED_BY_TYPE: Partial<Record<ImportType, string[]>> = {
   PURCHASE_ORDERS: ['po_number', 'supplier_code', 'sku', 'qty'],
   BARCODES: ['sku', 'barcode'],
   SKUS: ['sku', 'description'],
+  SKU_MEASURES: ['sku'],
 };
 
 const HEAD_FILL: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F3A5F' } };
@@ -58,7 +59,119 @@ export interface XlsxTemplateSummary {
   locations: number;
 }
 
+/**
+ * Measurements workbook (import SKU_MEASURES): every active product on its own row with what the WMS already knows,
+ * the cells to fill in yellow and the pallet figures calculated from them. It is both the template and the export:
+ * fill it, save it and upload it back in Importaciones → SKU_MEASURES.
+ */
+async function measuresXlsx(): Promise<{ buffer: Buffer; summary: XlsxTemplateSummary }> {
+  const db = getDb();
+  const skus = await db.skus.findMany({ where: { is_active: true, merged_into_id: null }, include: { uoms: true } });
+  const stock = await db.$queryRaw<{ sku_id: string; qty: bigint }[]>`
+    SELECT b.sku_id, sum(b.qty)::bigint AS qty FROM inventory_balances b JOIN lpns l ON l.id = b.lpn_id
+     WHERE b.qty > 0 AND l.status NOT IN ('CONSUMED','CANCELLED','SHIPPED') GROUP BY b.sku_id`;
+  const stockBy = new Map(stock.map((r) => [r.sku_id, Number(r.qty)]));
+  const rows = skus
+    .map((s) => ({ s, qty: stockBy.get(s.id) ?? 0 }))
+    .sort((a, b) => Number(b.qty > 0) - Number(a.qty > 0) || (a.s.family ?? 'ZZZ').localeCompare(b.s.family ?? 'ZZZ') || a.s.code.localeCompare(b.s.code));
+
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'WMS';
+  wb.created = new Date();
+  const ws = wb.addWorksheet('Medidas', { properties: { tabColor: { argb: 'FF1F3A5F' } } });
+  type Col = { key: string; width: number; kind: 'info' | 'fill' | 'calc'; note: string };
+  const cols: Col[] = [
+    { key: 'sku', width: 18, kind: 'info', note: 'Clave del producto en el WMS. No la cambies: con ella se identifica la fila.' },
+    { key: 'descripcion', width: 44, kind: 'info', note: 'Solo informativo.' },
+    { key: 'gtin', width: 16, kind: 'info', note: 'Código de barras de la pieza. Solo informativo.' },
+    { key: 'familia', width: 12, kind: 'info', note: 'Solo informativo.' },
+    { key: 'existencia_piezas', width: 13, kind: 'info', note: 'Piezas en el almacén hoy. Sirve para empezar por lo que sí tienes.' },
+    { key: 'piezas_por_caja', width: 11, kind: 'fill', note: 'CAJA MASTER: cuántas piezas trae.' },
+    { key: 'caja_largo_cm', width: 11, kind: 'fill', note: 'CAJA MASTER: largo en centímetros.' },
+    { key: 'caja_ancho_cm', width: 11, kind: 'fill', note: 'CAJA MASTER: ancho en centímetros.' },
+    { key: 'caja_alto_cm', width: 11, kind: 'fill', note: 'CAJA MASTER: alto en centímetros.' },
+    { key: 'caja_peso_kg', width: 11, kind: 'fill', note: 'CAJA MASTER: peso bruto en kilos (opcional).' },
+    { key: 'producto_profundidad_cm', width: 13, kind: 'fill', note: 'PRODUCTO (una pieza): profundidad en centímetros.' },
+    { key: 'producto_ancho_cm', width: 11, kind: 'fill', note: 'PRODUCTO (una pieza): anchura en centímetros.' },
+    { key: 'producto_alto_cm', width: 11, kind: 'fill', note: 'PRODUCTO (una pieza): altura en centímetros.' },
+    { key: 'cajas_por_cama', width: 11, kind: 'fill', note: 'TARIMA: cajas master que caben en una cama (una capa).' },
+    { key: 'camas_por_tarima', width: 11, kind: 'fill', note: 'TARIMA: cuántas camas se estiban.' },
+    { key: 'cajas_por_tarima_calc', width: 12, kind: 'calc', note: 'Calculado: cajas por cama × camas. No se importa.' },
+    { key: 'piezas_por_tarima_calc', width: 12, kind: 'calc', note: 'Calculado: piezas por caja × cajas por tarima. No se importa.' },
+    { key: 'altura_tarima_cm_calc', width: 12, kind: 'calc', note: 'Calculado: camas × alto de caja + 15 cm de la tarima. No se importa.' },
+  ];
+  ws.columns = cols.map((c) => ({ header: c.key, key: c.key, width: c.width }));
+  const FILL: Record<Col['kind'], string> = { info: 'FFE5E7EB', fill: 'FFFFF7CC', calc: 'FFDBEAFE' };
+  const HEAD: Record<Col['kind'], string> = { info: 'FF475569', fill: 'FFB45309', calc: 'FF1D4ED8' };
+  const head = ws.getRow(1);
+  head.height = 44;
+  cols.forEach((c, i) => {
+    const cell = head.getCell(i + 1);
+    cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 9 };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: HEAD[c.kind] } };
+    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    cell.note = c.note;
+  });
+  ws.getColumn('sku').numFmt = '@';
+  ws.getColumn('gtin').numFmt = '@';
+  const n = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+  let filled = 0;
+  rows.forEach(({ s, qty }, idx) => {
+    const r = idx + 2;
+    const caseQ = s.uoms.find((u) => u.uom_code === 'CASE')?.base_qty;
+    const row = ws.addRow({
+      sku: s.code,
+      descripcion: s.description,
+      gtin: s.gtin ?? '',
+      familia: s.family ?? '',
+      existencia_piezas: qty,
+      piezas_por_caja: caseQ ? Number(caseQ) : null,
+      caja_largo_cm: n(s.case_length_cm),
+      caja_ancho_cm: n(s.case_width_cm),
+      caja_alto_cm: n(s.case_height_cm),
+      caja_peso_kg: n(s.case_weight_kg),
+      producto_profundidad_cm: n(s.product_depth_cm),
+      producto_ancho_cm: n(s.product_width_cm),
+      producto_alto_cm: n(s.product_height_cm),
+      cajas_por_cama: s.cases_per_layer,
+      camas_por_tarima: s.layers_per_pallet,
+    });
+    if (caseQ || s.case_length_cm || s.product_width_cm || s.cases_per_layer) filled++;
+    row.getCell(16).value = { formula: `IF(AND(N${r}<>"",O${r}<>""),N${r}*O${r},"")` };
+    row.getCell(17).value = { formula: `IF(AND(F${r}<>"",N${r}<>"",O${r}<>""),F${r}*N${r}*O${r},"")` };
+    row.getCell(18).value = { formula: `IF(AND(I${r}<>"",O${r}<>""),O${r}*I${r}+15,"")` };
+    cols.forEach((c, i) => {
+      const cell = row.getCell(i + 1);
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: FILL[c.kind] } };
+      cell.border = { bottom: { style: 'hair', color: { argb: 'FFCBD5E1' } }, right: { style: 'hair', color: { argb: 'FFCBD5E1' } } };
+      if (c.kind === 'fill') cell.dataValidation = { type: 'decimal', operator: 'greaterThan', formulae: [0], allowBlank: true, showErrorMessage: true, errorStyle: 'stop', errorTitle: 'Medida', error: 'Escribe solo el número, mayor que cero (sin "cm" ni "kg").' };
+    });
+  });
+  ws.views = [{ state: 'frozen', ySplit: 1, xSplit: 2 }];
+  ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: cols.length } };
+
+  const ins = wb.addWorksheet('Instrucciones', { properties: { tabColor: { argb: 'FF6B7280' } } });
+  ins.columns = [{ header: 'Paso', key: 'a', width: 14 }, { header: 'Qué hacer', key: 'b', width: 110 }];
+  styleHeader(ins, 2);
+  [
+    ['Colores', 'GRIS = datos del producto, no se tocan. AMARILLO = lo que hay que llenar. AZUL = se calcula solo, no se importa.'],
+    ['Qué llenar', 'Caja master: piezas por caja, largo, ancho, alto (cm) y peso (kg, opcional). Producto (una pieza): profundidad, anchura y altura (cm). Tarima: cajas por cama y camas por tarima.'],
+    ['Cómo', 'Escribe solo el número (20, 12.5). No hace falta llenar todo: una celda vacía deja el dato como está en el WMS. Lo que ya venía lleno es lo que el WMS tiene hoy; si lo cambias, se actualiza.'],
+    ['Orden', 'Arriba están los productos con existencia, por familia. Usa el filtro del encabezado para ver una familia o buscar una clave.'],
+    ['No cambies', 'La columna sku ni los encabezados de la fila 1. Puedes borrar filas que no vayas a llenar; no agregues productos que no existan en el WMS.'],
+    ['Subirlo', 'Guarda como .xlsx y súbelo en WMS → Importaciones → tipo SKU_MEASURES. Primero "Validar" (marca fila y columna de cualquier error) y luego "Aplicar".'],
+    ['Otra vez', 'Para seguir capturando después, descarga de nuevo esta plantilla: siempre sale con lo último que tiene el WMS.'],
+  ].forEach(([a, b]) => {
+    const row = ins.addRow({ a, b });
+    row.getCell(1).font = { bold: true };
+    row.getCell(2).alignment = { wrapText: true, vertical: 'top' };
+  });
+  const buffer = Buffer.from(await wb.xlsx.writeBuffer());
+  return { buffer, summary: { sheets: ['Medidas', 'Instrucciones'], skus: rows.length, locations: filled } };
+}
+
 export async function templateXlsx(type: ImportType): Promise<{ buffer: Buffer; summary: XlsxTemplateSummary }> {
+  if (type === 'SKU_MEASURES') return measuresXlsx();
   const db = getDb();
   const t = TEMPLATES[type];
   const required = new Set(REQUIRED_BY_TYPE[type] ?? t.columns.slice(0, 2));

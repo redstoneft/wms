@@ -330,6 +330,13 @@ model skus {
   case_width_cm      Decimal? @db.Decimal(8, 2)
   case_height_cm     Decimal? @db.Decimal(8, 2)
   pallet_height_cm   Decimal? @db.Decimal(8, 2)
+  // master case gross weight, the product itself (one piece, unpacked) and how the cases stack on a pallet
+  case_weight_kg     Decimal? @db.Decimal(10, 3)
+  product_depth_cm   Decimal? @db.Decimal(8, 2)
+  product_width_cm   Decimal? @db.Decimal(8, 2)
+  product_height_cm  Decimal? @db.Decimal(8, 2)
+  cases_per_layer    Int? // cajas por cama
+  layers_per_pallet  Int? // camas por tarima
   requires_lot       Boolean  @default(false)
   requires_expiry    Boolean  @default(false)
   allow_negative     Boolean  @default(false) // explicit rule, default never
@@ -1167,7 +1174,7 @@ model label_prints {
 
 model import_jobs {
   id            String   @id @default(dbgenerated("uuidv7()")) @db.Uuid
-  import_type   String   @db.VarChar(30) // SKUS|BARCODES|CUSTOMERS|SUPPLIERS|LOCATIONS|RACKS|INITIAL_INVENTORY|ORDERS|PURCHASE_ORDERS
+  import_type   String   @db.VarChar(30) // SKUS|BARCODES|CUSTOMERS|SUPPLIERS|LOCATIONS|RACKS|INITIAL_INVENTORY|ORDERS|PURCHASE_ORDERS|SKU_MEASURES
   file_name     String   @db.VarChar(255)
   file_sha256   String   @db.VarChar(64)
   status        String   @default("VALIDATED") @db.VarChar(20) // VALIDATED | REJECTED | APPLIED | FAILED

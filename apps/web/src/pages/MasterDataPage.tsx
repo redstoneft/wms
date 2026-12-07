@@ -102,6 +102,12 @@ function SkuDrawer({ sku, onClose }: { sku: (Partial<Sku> & { isNew?: boolean })
         case_width_cm: f.case_width_cm ? Number(f.case_width_cm) : undefined,
         case_height_cm: f.case_height_cm ? Number(f.case_height_cm) : undefined,
         pallet_height_cm: f.pallet_height_cm ? Number(f.pallet_height_cm) : undefined,
+        case_weight_kg: f.case_weight_kg ? Number(f.case_weight_kg) : f.isNew ? undefined : null,
+        product_depth_cm: f.product_depth_cm ? Number(f.product_depth_cm) : f.isNew ? undefined : null,
+        product_width_cm: f.product_width_cm ? Number(f.product_width_cm) : f.isNew ? undefined : null,
+        product_height_cm: f.product_height_cm ? Number(f.product_height_cm) : f.isNew ? undefined : null,
+        cases_per_layer: f.cases_per_layer ? Number(f.cases_per_layer) : f.isNew ? undefined : null,
+        layers_per_pallet: f.layers_per_pallet ? Number(f.layers_per_pallet) : f.isNew ? undefined : null,
         requires_lot: !!f.requires_lot,
         requires_expiry: !!f.requires_expiry,
         uoms: (f.uoms ?? []).filter((u) => u.base_qty).map((u) => ({ uom_code: u.uom_code, base_qty: String(u.base_qty) })),
@@ -152,6 +158,20 @@ function SkuDrawer({ sku, onClose }: { sku: (Partial<Sku> & { isNew?: boolean })
           </div>
         </Field>
         <Field label="Altura pallet (cm)"><Input value={f.pallet_height_cm ?? ''} onChange={(e) => setF({ ...f, pallet_height_cm: e.target.value })} /></Field>
+        <Field label="Peso caja master (kg)"><Input value={f.case_weight_kg ?? ''} onChange={(e) => setF({ ...f, case_weight_kg: e.target.value })} /></Field>
+        <Field label="Producto Prof×An×Al (cm)">
+          <div className="flex gap-1">
+            <Input placeholder="Prof" value={f.product_depth_cm ?? ''} onChange={(e) => setF({ ...f, product_depth_cm: e.target.value })} />
+            <Input placeholder="An" value={f.product_width_cm ?? ''} onChange={(e) => setF({ ...f, product_width_cm: e.target.value })} />
+            <Input placeholder="Al" value={f.product_height_cm ?? ''} onChange={(e) => setF({ ...f, product_height_cm: e.target.value })} />
+          </div>
+        </Field>
+        <Field label="Tarima: cajas por cama × camas" hint={f.cases_per_layer && f.layers_per_pallet ? `${Number(f.cases_per_layer) * Number(f.layers_per_pallet)} cajas por tarima` : 'Se cargan en bloque en Importaciones → SKU_MEASURES'}>
+          <div className="flex gap-1">
+            <Input placeholder="Cajas por cama" value={f.cases_per_layer ?? ''} onChange={(e) => setF({ ...f, cases_per_layer: e.target.value as never })} />
+            <Input placeholder="Camas" value={f.layers_per_pallet ?? ''} onChange={(e) => setF({ ...f, layers_per_pallet: e.target.value as never })} />
+          </div>
+        </Field>
         <div className="flex flex-wrap gap-4 sm:col-span-2">
           <Checkbox label="Requiere lote" checked={!!f.requires_lot} onChange={(e) => setF({ ...f, requires_lot: e.target.checked })} />
           <Checkbox label="Requiere caducidad" checked={!!f.requires_expiry} onChange={(e) => setF({ ...f, requires_expiry: e.target.checked })} />

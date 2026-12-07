@@ -234,6 +234,7 @@ export const IMPORT_TYPES = [
   'INITIAL_INVENTORY',
   'ORDERS',
   'PURCHASE_ORDERS',
+  'SKU_MEASURES',
 ] as const;
 export type ImportType = (typeof IMPORT_TYPES)[number];
 

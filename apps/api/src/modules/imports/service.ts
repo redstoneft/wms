@@ -20,6 +20,9 @@ export interface RowError {
 
 export type Row = Record<string, string>;
 
+/** Columns of the measurements file (import SKU_MEASURES). Only `sku` is required; an empty cell leaves the value as it is. */
+export const MEASURE_COLUMNS = ['sku', 'piezas_por_caja', 'caja_largo_cm', 'caja_ancho_cm', 'caja_alto_cm', 'caja_peso_kg', 'producto_profundidad_cm', 'producto_ancho_cm', 'producto_alto_cm', 'cajas_por_cama', 'camas_por_tarima'];
+
 // ---------------------------------------------------------------------
 // Templates (headers + one example row). Column names are stable contracts.
 // ---------------------------------------------------------------------
@@ -56,6 +59,11 @@ export const TEMPLATES: Record<ImportType, { columns: string[]; example: string[
     columns: ['po_number', 'supplier_code', 'expected_date', 'sku', 'qty', 'uom_code'],
     example: ['OC-2026-001', 'PROV-001', '2026-09-15', 'SKU-0001', '400', 'CASE'],
     description: 'Una fila por línea',
+  },
+  SKU_MEASURES: {
+    columns: MEASURE_COLUMNS,
+    example: ['SIC20G', '12', '45', '42', '32', '9.5', '5', '20', '5', '6', '5'],
+    description: 'Medidas por modelo. La plantilla Excel ya trae todos los productos con lo que el WMS tiene capturado: llena solo las celdas amarillas. Una celda vacía no cambia nada; nunca crea productos.',
   },
 };
 
@@ -148,7 +156,25 @@ const zCodeStr = z.string().min(1).max(64).regex(/^[A-Za-z0-9][A-Za-z0-9._\-/]*$
 const zUomStr = z.enum(UOM_CODES);
 const opt = <T extends z.ZodTypeAny>(s: T) => z.union([z.literal(''), s]);
 
+// measurements are typed by people: "5 cm", "12,5", "n/a" and "-" are all accepted
+const cleanMeasure = (s: string) => { const v = s.trim().toLowerCase().replace(/\s*(cm|kg|pzas?|pz)\.?$/, '').replace(',', '.').trim(); return ['n/a', 'na', '-', '—', 'n.a.'].includes(v) ? '' : v; };
+const zMeasure = z.string().default('').transform(cleanMeasure).refine((v) => v === '' || (/^\d+(\.\d+)?$/.test(v) && Number(v) > 0 && Number(v) < 100000), 'debe ser un número mayor que cero (o vacío)');
+const zMeasureInt = z.string().default('').transform(cleanMeasure).refine((v) => v === '' || (/^\d+(\.0+)?$/.test(v) && Number(v) > 0 && Number(v) < 100000), 'debe ser un número entero mayor que cero (o vacío)');
+
 const ROW_SCHEMAS: Record<ImportType, z.ZodTypeAny> = {
+  SKU_MEASURES: z.object({
+    sku: z.string().min(1).max(64),
+    piezas_por_caja: zMeasureInt,
+    caja_largo_cm: zMeasure,
+    caja_ancho_cm: zMeasure,
+    caja_alto_cm: zMeasure,
+    caja_peso_kg: zMeasure,
+    producto_profundidad_cm: zMeasure,
+    producto_ancho_cm: zMeasure,
+    producto_alto_cm: zMeasure,
+    cajas_por_cama: zMeasureInt,
+    camas_por_tarima: zMeasureInt,
+  }),
   SKUS: z.object({
     sku: zCodeStr,
     description: z.string().min(1).max(300),
@@ -285,6 +311,28 @@ export async function validateRows(tx: Tx, type: ImportType, rows: Row[], parseE
       });
       summary.existing = skus.length;
       summary.new = skuCodes.length - skus.length;
+      break;
+    }
+    case 'SKU_MEASURES': {
+      let withData = 0;
+      parsed.forEach((p, i) => {
+        const s = skuMap.get(p.sku as string);
+        if (!s) { errors.push({ row: rowNo(i), column: 'sku', message: `producto desconocido: ${p.sku}` }); return; }
+        if (dup.has(s.id)) errors.push({ row: rowNo(i), column: 'sku', message: `el producto ${s.code} está repetido en el archivo` });
+        dup.add(s.id);
+        if (MEASURE_COLUMNS.slice(1).some((c) => p[c])) withData++;
+        if (p.piezas_por_caja) {
+          const caseQ = BigInt(Math.round(Number(p.piezas_por_caja)));
+          const defs = [...s.uoms.filter((u) => u.uom_code !== 'CASE').map((u) => ({ uom_code: u.uom_code as UomCode, base_qty: u.base_qty })), { uom_code: 'CASE' as UomCode, base_qty: caseQ }];
+          try {
+            for (const e of validateUomHierarchy(defs)) errors.push({ row: rowNo(i), column: 'piezas_por_caja', message: e });
+          } catch (e) {
+            errors.push({ row: rowNo(i), column: 'piezas_por_caja', message: (e as Error).message });
+          }
+        }
+      });
+      summary.products = parsed.length;
+      summary.with_measures = withData;
       break;
     }
     case 'BARCODES': {
@@ -432,6 +480,7 @@ function isOptionalColumn(type: ImportType, c: string): boolean {
     INITIAL_INVENTORY: ['uom_code', 'pieces_per_case', 'lot', 'expiry_date', 'lpn'],
     ORDERS: ['destination', 'order_date', 'priority', 'uom_code'],
     PURCHASE_ORDERS: ['expected_date', 'uom_code'],
+    SKU_MEASURES: MEASURE_COLUMNS.slice(1),
   };
   return optional[type].includes(c);
 }
@@ -509,6 +558,36 @@ async function applyRows(tx: Tx, ctx: ActorContext, type: ImportType, rowsIn: Re
         }
       }
       return { created, updated };
+    }
+    case 'SKU_MEASURES': {
+      let updated = 0;
+      let unchanged = 0;
+      let caseQtyChanged = 0;
+      const num = (v: string | undefined) => (v ? Number(v) : undefined);
+      for (const raw of rowsIn) {
+        const sku = await resolveImportSku(tx, raw.sku!);
+        const data: Record<string, number> = {};
+        const set = (field: string, v: number | undefined, cur: unknown) => { if (v !== undefined && Number(cur ?? NaN) !== v) data[field] = v; };
+        set('case_length_cm', num(raw.caja_largo_cm), sku.case_length_cm);
+        set('case_width_cm', num(raw.caja_ancho_cm), sku.case_width_cm);
+        set('case_height_cm', num(raw.caja_alto_cm), sku.case_height_cm);
+        set('case_weight_kg', num(raw.caja_peso_kg), sku.case_weight_kg);
+        set('product_depth_cm', num(raw.producto_profundidad_cm), sku.product_depth_cm);
+        set('product_width_cm', num(raw.producto_ancho_cm), sku.product_width_cm);
+        set('product_height_cm', num(raw.producto_alto_cm), sku.product_height_cm);
+        set('cases_per_layer', num(raw.cajas_por_cama), sku.cases_per_layer);
+        set('layers_per_pallet', num(raw.camas_por_tarima), sku.layers_per_pallet);
+        let changed = Object.keys(data).length > 0;
+        if (changed) await tx.skus.update({ where: { id: sku.id }, data });
+        if (raw.piezas_por_caja) {
+          const caseQ = BigInt(Math.round(Number(raw.piezas_por_caja)));
+          const cur = await tx.sku_uoms.findUnique({ where: { sku_id_uom_code: { sku_id: sku.id, uom_code: 'CASE' } } });
+          if (!cur) { await tx.sku_uoms.create({ data: { sku_id: sku.id, uom_code: 'CASE', base_qty: caseQ } }); changed = true; caseQtyChanged++; }
+          else if (cur.base_qty !== caseQ) { await tx.sku_uoms.update({ where: { sku_id_uom_code: { sku_id: sku.id, uom_code: 'CASE' } }, data: { base_qty: caseQ } }); changed = true; caseQtyChanged++; }
+        }
+        if (changed) updated++; else unchanged++;
+      }
+      return { updated, unchanged, case_qty_changed: caseQtyChanged };
     }
     case 'BARCODES': {
       let n = 0;

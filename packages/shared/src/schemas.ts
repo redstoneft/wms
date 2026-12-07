@@ -94,6 +94,13 @@ export const zCreateSku = z.object({
   case_width_cm: z.number().positive().max(10000).optional(),
   case_height_cm: z.number().positive().max(10000).optional(),
   pallet_height_cm: z.number().positive().max(10000).optional(),
+  /** master case gross weight; the product itself (one piece); how the cases stack on a pallet */
+  case_weight_kg: z.number().positive().max(100000).nullable().optional(),
+  product_depth_cm: z.number().positive().max(10000).nullable().optional(),
+  product_width_cm: z.number().positive().max(10000).nullable().optional(),
+  product_height_cm: z.number().positive().max(10000).nullable().optional(),
+  cases_per_layer: z.number().int().positive().max(10000).nullable().optional(),
+  layers_per_pallet: z.number().int().positive().max(1000).nullable().optional(),
   requires_lot: z.boolean().default(false),
   requires_expiry: z.boolean().default(false),
   /** colour of the product on the 3D map (hex); empty = derived from the name */

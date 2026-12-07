@@ -68,6 +68,12 @@ export interface Sku {
   case_width_cm: Dec | null;
   case_height_cm: Dec | null;
   pallet_height_cm: Dec | null;
+  case_weight_kg?: Dec | null;
+  product_depth_cm?: Dec | null;
+  product_width_cm?: Dec | null;
+  product_height_cm?: Dec | null;
+  cases_per_layer?: number | null;
+  layers_per_pallet?: number | null;
   requires_lot: boolean;
   requires_expiry: boolean;
   is_active: boolean;

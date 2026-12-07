@@ -67,7 +67,7 @@ export default function ImportsPage() {
             <Field label="Tipo de importación" required>
               <Select value={type} onChange={(e) => { setType(e.target.value); setResult(null); }}>
                 {IMPORT_TYPES.map((x) => (
-                  <option key={x}>{x}</option>
+                  <option key={x} value={x}>{x === 'SKU_MEASURES' ? 'SKU_MEASURES · Medidas por modelo' : x}</option>
                 ))}
               </Select>
             </Field>
