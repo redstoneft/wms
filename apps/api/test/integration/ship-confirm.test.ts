@@ -38,6 +38,12 @@ async function pickedOrder(locationIdx: number, required: number, onHand: bigint
   return { id: o.body.id as string, number: `SH-${f.tag}-${tag}`, pallet, picked: take };
 }
 const statusOf = async (id: string) => (await sup.get(`/orders/${id}`)).body.status as string;
+// the order-line counters (picked / loaded) must stay backed by ledger movements of that order
+const lineDiffs = async (id: string) => {
+  const number = (await sup.get(`/orders/${id}`)).body.order_number as string;
+  const rec = await sup.get('/inventory/reconcile');
+  return (rec.body.order_line_discrepancies as { order_number: string }[]).filter((d) => d.order_number === number);
+};
 
 describe('ship confirmation on the handheld', () => {
   it('a picked order is listed; confirming ships what was picked from its own pallet, once', async () => {
@@ -68,6 +74,7 @@ describe('ship confirmation on the handheld', () => {
     const row2 = await sql<{ shipped_at: Date | null; lpn_status: string }>(`SELECT o.shipped_at, (SELECT status FROM lpns WHERE id = $2::uuid) AS lpn_status FROM orders o WHERE o.id = $1::uuid`, [o.id, o.pallet.id]);
     expect(row2[0]!.shipped_at).toBeTruthy();
     expect(row2[0]!.lpn_status).toBe('SHIPPED');
+    expect(await lineDiffs(o.id)).toEqual([]);
     expect((await picker.get(`/wm/ship?q=${f.tag}`)).body.orders.some((x: { id: string }) => x.id === o.id)).toBe(false);
     await expectReconciled();
   });
@@ -95,6 +102,7 @@ describe('ship confirmation on the handheld', () => {
     const notes = (await sql<{ notes: string }>(`SELECT notes FROM orders WHERE id = $1::uuid`, [o.id]))[0]!.notes;
     expect(notes).toContain('EMBARCADO');
     expect(notes).toContain('faltante');
+    expect(await lineDiffs(o.id)).toEqual([]);
     await expectReconciled();
   });
 

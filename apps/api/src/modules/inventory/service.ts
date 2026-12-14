@@ -169,7 +169,9 @@ export async function reconcile(tx: Tx) {
     WITH led AS (
       SELECT m.order_id, m.sku_id,
              COALESCE(sum(m.qty) FILTER (WHERE m.movement_type = 'PICK'), 0) - COALESCE(sum(m.qty) FILTER (WHERE m.movement_type = 'UNPICK'), 0) AS picked,
-             COALESCE(sum(m.qty) FILTER (WHERE m.movement_type = 'LOAD'), 0) - COALESCE(sum(m.qty) FILTER (WHERE m.movement_type = 'UNLOAD'), 0) AS loaded
+             -- an order confirmed as shipped from the handheld leaves straight from its outbound pallets: that SHIP is its load
+             COALESCE(sum(m.qty) FILTER (WHERE m.movement_type = 'LOAD'), 0) - COALESCE(sum(m.qty) FILTER (WHERE m.movement_type = 'UNLOAD'), 0)
+               + COALESCE(sum(m.qty) FILTER (WHERE m.movement_type = 'SHIP' AND m.reference_type = 'order_ship_confirm'), 0) AS loaded
         FROM inventory_movements m WHERE m.order_id IS NOT NULL GROUP BY m.order_id, m.sku_id)
     SELECT o.order_number, s.code AS sku_code, ol.picked_qty, COALESCE(led.picked, 0)::bigint AS ledger_picked, ol.loaded_qty, COALESCE(led.loaded, 0)::bigint AS ledger_loaded
       FROM order_lines ol JOIN orders o ON o.id = ol.order_id JOIN skus s ON s.id = ol.sku_id
