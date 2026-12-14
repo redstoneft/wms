@@ -155,13 +155,14 @@ export async function listRecountOrders(tx: Tx) {
       JOIN lpns p ON t.scope->'lpn_ids' @> to_jsonb(p.id::text)
       LEFT JOIN locations loc ON loc.id = p.current_location_id
       LEFT JOIN orders o ON o.id = p.order_id AND p.status IN ('PICKING','STAGED')
-     WHERE t.count_type = 'LPN' AND t.status = 'PENDING'
+     WHERE t.count_type = 'LPN' AND t.status = 'PENDING' AND p.status IN ('OPEN','STORED','PICKING','STAGED')
      ORDER BY loc.code NULLS LAST, p.code LIMIT 300`;
   return rows.map((r) => ({ id: r.id, lpn: r.lpn, lpn_status: r.lpn_status, location: r.location, order_number: r.order_number, pieces: r.pieces.toString(), purpose: (r.notes ?? '').replace(RE_RECEIPT, ''), created_at: r.created_at }));
 }
 
 export async function pendingRecountOrders(tx: Tx): Promise<number> {
-  const r = await tx.$queryRaw<{ n: bigint }[]>`SELECT count(*)::bigint AS n FROM count_tasks WHERE count_type = 'LPN' AND status = 'PENDING'`;
+  const r = await tx.$queryRaw<{ n: bigint }[]>`SELECT count(*)::bigint AS n FROM count_tasks t JOIN lpns p ON t.scope->'lpn_ids' @> to_jsonb(p.id::text)
+     WHERE t.count_type = 'LPN' AND t.status = 'PENDING' AND p.status IN ('OPEN','STORED','PICKING','STAGED')`;
   return Number(r[0]?.n ?? 0n);
 }
 

@@ -93,6 +93,11 @@ describe('ship confirmation on the handheld', () => {
       await sql(`UPDATE order_lines SET allocated_qty = 0 WHERE order_id = $1::uuid`, [o.id]);
       await sql(`UPDATE orders SET status = 'PICKED' WHERE id = $1::uuid`, [o.id]);
     }
+    // the office had asked to count this outbound pallet: once it ships, that order to count is closed
+    const asked = await sup.post('/requests/recount-orders', { lpn_code: o.pallet.code, reason: 'revisar antes de que salga' });
+    expect(asked.status, JSON.stringify(asked.body)).toBe(201);
+    const listed = async () => ((await picker.get('/wm/recount-orders')).body.orders as { lpn: string }[]).some((x) => x.lpn === o.pallet.code);
+    expect(await listed()).toBe(true);
     const ok = await picker.post('/wm/ship/confirm', { order_id: o.id, note: 'salió con lo que había' }, idem());
     expect(ok.status, JSON.stringify(ok.body)).toBe(200);
     expect(ok.body).toMatchObject({ status: 'SHIPPED', pieces: '60', missing: [{ sku: f.skus[0]!.code, qty: '40' }] });
@@ -102,6 +107,8 @@ describe('ship confirmation on the handheld', () => {
     const notes = (await sql<{ notes: string }>(`SELECT notes FROM orders WHERE id = $1::uuid`, [o.id]))[0]!.notes;
     expect(notes).toContain('EMBARCADO');
     expect(notes).toContain('faltante');
+    expect(await listed()).toBe(false);
+    expect((await sql<{ status: string }>(`SELECT status FROM count_tasks WHERE id = $1::uuid`, [asked.body.task_id]))[0]!.status).toBe('CLOSED');
     expect(await lineDiffs(o.id)).toEqual([]);
     await expectReconciled();
   });

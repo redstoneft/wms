@@ -9,6 +9,7 @@ import { ForbiddenError, NotFoundError, RuleError } from '../../errors.js';
 import { audit } from '../../lib/audit.js';
 import type { ActorContext } from '../../lib/context.js';
 import { lockBalances, lockLpn, removeInventory } from '../../inventory/ledger.js';
+import { closeRecountOrders } from '../requests/service.js';
 import { lockOrder } from './service.js';
 
 /** Picked and still in the building. */
@@ -113,7 +114,11 @@ export async function confirmShipped(tx: Tx, ctx: ActorContext, input: { order_i
     const lpn = await lockLpn(tx, s.lpnId);
     await removeInventory(tx, ctx, { movement_type: 'SHIP', from_lpn: lpn, sku_id: s.skuId, qty: s.qty, status: s.status, order_id: o.id, reference_type: 'order_ship_confirm', reference_id: o.id, reason: 'Embarque confirmado en handheld', note: note ?? undefined });
     const left = await tx.inventory_balances.count({ where: { lpn_id: lpn.id, qty: { gt: 0n } } });
-    if (left === 0) await tx.lpns.update({ where: { id: lpn.id }, data: { status: 'SHIPPED', version: { increment: 1 } } });
+    if (left === 0) {
+      await tx.lpns.update({ where: { id: lpn.id }, data: { status: 'SHIPPED', version: { increment: 1 } } });
+      // nothing left to count on a pallet that has gone
+      await closeRecountOrders(tx, ctx, { id: lpn.id, code: lpn.code }, `la tarima salió con el pedido ${o.order_number}`);
+    }
     shipped.push({ lpn: lpn.code, sku: codeOf(s.skuId), qty: s.qty.toString() });
     pieces += s.qty;
   }
