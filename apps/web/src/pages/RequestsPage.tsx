@@ -16,7 +16,7 @@ export default function RequestsPage() {
   const toast = useToast();
   const view = useQuery({ queryKey: ['requests'], queryFn: requestsApi.list, refetchInterval: 30_000 });
   const [filter, setFilter] = useState<Filter>('ALL');
-  const [dialog, setDialog] = useState<{ req: StaffRequest | null; bulk: StaffRequest[]; decision: 'APPROVE' | 'REJECT'; reason: string } | null>(null);
+  const [dialog, setDialog] = useState<{ req: StaffRequest | null; bulk: StaffRequest[]; decision: 'APPROVE' | 'REJECT' | 'RECOUNT'; reason: string } | null>(null);
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ['requests'] });
     void qc.invalidateQueries({ queryKey: ['requests-pending'] });
@@ -25,13 +25,17 @@ export default function RequestsPage() {
     mutationFn: async () => {
       const d = dialog!;
       const targets = d.req ? [d.req] : d.bulk;
-      const results = [];
-      for (const t of targets) results.push(await requestsApi.decide(t.id, { decision: d.decision, reason: d.reason.trim() }));
+      const results: { status: string; adjusted: number; why?: string | null; recount_task_id?: string | null }[] = [];
+      for (const t of targets) {
+        if (d.decision === 'RECOUNT') results.push({ adjusted: 0, ...(await requestsApi.recount(t.id, d.reason.trim())) });
+        else results.push(await requestsApi.decide(t.id, { decision: d.decision, reason: d.reason.trim() }));
+      }
       return results;
     },
     onSuccess: (results) => {
       const d = dialog!;
-      if (d.decision === 'REJECT') toast.success(results.length > 1 ? `${results.length} solicitudes rechazadas` : 'Solicitud rechazada', 'El inventario no cambió');
+      if (d.decision === 'RECOUNT') toast.success(results[0]!.recount_task_id ? 'Se pidió contar la tarima de nuevo' : 'Solicitud rechazada', results[0]!.recount_task_id ? 'Aparece en el handheld, en Re-recibir tarima. El inventario no cambió.' : (results[0]!.why ?? 'La tarima ya no existe'));
+      else if (d.decision === 'REJECT') toast.success(results.length > 1 ? `${results.length} solicitudes rechazadas` : 'Solicitud rechazada', 'El inventario no cambió');
       else if (results[0]!.status === 'APPROVED') toast.success('Solicitud aprobada', `${results[0]!.adjusted} ajuste(s) aplicados al inventario`);
       else toast.error('No se pudo aplicar', 'La tarima tuvo movimientos después del conteo. Recházala o pide que la re-reciban de nuevo.');
       setDialog(null);
@@ -52,12 +56,13 @@ export default function RequestsPage() {
   return (
     <div>
       <PageHeader title="Solicitudes del personal" subtitle="Lo que los operadores piden desde el handheld y necesita tu decisión. Nada cambia en el inventario hasta que apruebas." />
-      <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
         <Stat label="Esperan tu decisión" value={all.length} tone={all.length ? 'warn' : 'ok'} sub={stale.length ? `${stale.length} ya no se pueden aplicar` : undefined} />
         <Link to="/incidents"><Stat label="Incidencias abiertas" value={o?.incidents_open ?? '—'} sub="Ver incidencias" /></Link>
         <Link to="/inbound/receipts"><Stat label="Recepciones por cerrar" value={o?.receipts_to_close ?? '—'} sub="Ver recepciones" /></Link>
         <Link to="/returns"><Stat label="Devoluciones en inspección" value={o?.returns_inspecting ?? '—'} sub="Ver devoluciones" /></Link>
         <Link to="/assembly"><Stat label="Armados en proceso" value={o?.assemblies_open ?? '—'} sub="Ver armados" /></Link>
+        <Stat label="Tarimas mandadas a contar" value={o?.recounts_ordered ?? '—'} sub="Pendientes en el handheld" />
       </div>
 
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -88,6 +93,7 @@ export default function RequestsPage() {
                 {r.purpose && <div className="mt-1 text-sm">Motivo del operador: <i>{r.purpose}</i></div>}
               </div>
               <div className="flex gap-2">
+                {r.kind === 'RE_RECEIPT' && <Button variant="secondary" onClick={() => setDialog({ req: r, bulk: [], decision: 'RECOUNT', reason: '' })}>Que la cuenten de nuevo</Button>}
                 <Button variant="secondary" onClick={() => setDialog({ req: r, bulk: [], decision: 'REJECT', reason: '' })}>Rechazar</Button>
                 <Button disabled={!r.applicable} onClick={() => setDialog({ req: r, bulk: [], decision: 'APPROVE', reason: 'Revisado y aprobado' })}>Aprobar</Button>
               </div>
@@ -134,12 +140,12 @@ export default function RequestsPage() {
       <Modal
         open={!!dialog}
         onClose={() => setDialog(null)}
-        title={dialog?.decision === 'APPROVE' ? 'Aprobar solicitud' : dialog?.req ? 'Rechazar solicitud' : `Rechazar ${dialog?.bulk.length ?? 0} solicitudes vencidas`}
+        title={dialog?.decision === 'APPROVE' ? 'Aprobar solicitud' : dialog?.decision === 'RECOUNT' ? 'Pedir que cuenten la tarima de nuevo' : dialog?.req ? 'Rechazar solicitud' : `Rechazar ${dialog?.bulk.length ?? 0} solicitudes vencidas`}
         footer={
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={() => setDialog(null)}>Cancelar</Button>
             <Button onClick={() => decide.mutate()} loading={decide.isPending} disabled={(dialog?.reason.trim().length ?? 0) < 3}>
-              {dialog?.decision === 'APPROVE' ? 'Aprobar y ajustar inventario' : 'Rechazar'}
+              {dialog?.decision === 'APPROVE' ? 'Aprobar y ajustar inventario' : dialog?.decision === 'RECOUNT' ? 'Rechazar y mandar a contar' : 'Rechazar'}
             </Button>
           </div>
         }
@@ -152,6 +158,7 @@ export default function RequestsPage() {
                 {dialog.req.lines.map((l) => `${l.sku} ${fmtQty(l.system_qty)} → ${fmtQty(l.proposed_qty)}`).join(', ')}. Queda auditado con tu usuario.
               </Alert>
             )}
+            {dialog.decision === 'RECOUNT' && <Alert tone="info">Esta solicitud se rechaza (el inventario no cambia) y la tarima {dialog.req?.lpn ?? ''} aparece en el handheld, en Re-recibir tarima, para que la cuenten de nuevo. Lo que cuenten llegará aquí como una solicitud nueva.</Alert>}
             {dialog.decision === 'REJECT' && <Alert tone="info">El inventario no cambia. El operador puede volver a re-recibir la tarima si la diferencia sigue.</Alert>}
             <label className="block">
               <div className="mb-1 font-semibold">Motivo (mínimo 3 letras)</div>

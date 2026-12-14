@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { zApproveCount, zCreateCount, zSubmitCount, zUuid } from '@wms/shared';
+import { zApproveCount, zCreateCount, zReason, zSubmitCount, zUuid } from '@wms/shared';
 import { getDb, withTx } from '../../db.js';
 import { RuleError } from '../../errors.js';
 import { parseFile } from '../imports/service.js';
@@ -60,6 +60,13 @@ export async function countRoutes(app: FastifyInstance) {
     const r = await withTx((tx) => svc.importCount(tx, req.actor!, { rows: parsed.rows, parse_errors: parsed.errors, counted_at: q.counted_at, full: q.full, file_name: file.filename ?? 'conteo.xlsx', mode: q.mode, notes: q.notes }));
     reply.status(r.task_id ? 201 : 200);
     return r;
+  });
+
+  /** Close an open count that will never be finished; nothing is adjusted. */
+  app.post('/counts/:id/cancel', { preHandler: app.requirePermission('counts.manage') }, async (req) => {
+    const id = zUuid.parse((req.params as { id: string }).id);
+    const body = z.object({ reason: zReason }).parse(req.body);
+    return withTx((tx) => svc.cancelCountTask(tx, req.actor!, { count_task_id: id, reason: body.reason }));
   });
 
   app.post('/counts/approve', { preHandler: app.requirePermission('counts.approve') }, async (req) => {

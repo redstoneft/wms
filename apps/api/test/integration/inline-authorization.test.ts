@@ -1,6 +1,6 @@
 // Supervisor authorization on the handheld (credentials typed on the spot) and self-override for permission holders.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { closeApp, idem, makeFixture, storedPallet, userWithRoles, type Client, type Fixture } from '../helpers.js';
+import { closeApp, getApp, idem, makeFixture, storedPallet, userWithRoles, type Client, type Fixture } from '../helpers.js';
 
 let f: Fixture;
 let fork: Client;
@@ -19,6 +19,15 @@ beforeAll(async () => {
 afterAll(closeApp);
 
 describe('inline supervisor authorization', () => {
+  it('needs a session: without one nobody gets to try a supervisor password (audit S01)', async () => {
+    const payload = JSON.stringify({ username: sup.username, password: pwOf(sup), exception_type: 'PUTAWAY_LOCATION_OVERRIDE', entity_type: 'putaway_task', entity_id: '00000000-0000-7000-8000-000000000001', reason: 'sin sesion' });
+    const res = await (await getApp()).inject({ method: 'POST', url: '/api/authorizations/inline', headers: { 'x-requested-with': 'wms-client', 'content-type': 'application/json' }, payload });
+    expect(res.statusCode).toBe(401);
+    // and a malformed body is not validated for strangers either
+    const res2 = await (await getApp()).inject({ method: 'POST', url: '/api/authorizations/inline', headers: { 'x-requested-with': 'wms-client', 'content-type': 'application/json' }, payload: '{}' });
+    expect(res2.statusCode).toBe(401);
+  });
+
   it('operator: wrong location → the supervisor authorizes with their credentials on the handheld; wrong password counts as a failed login; self cannot authorize', async () => {
     const p = await storedPallet(f, 0, f.dock.id, 10n);
     const start = await fork.post('/putaway/start', { lpn_code: p.code });

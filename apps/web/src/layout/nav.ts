@@ -92,6 +92,7 @@ export const WM_NAV: NavItem[] = [
   { to: '/wm/replenish', label: 'Reabasto', icon: '⇈', perms: ['replenishment.execute'], wm: true },
   { to: '/wm/count', label: 'Conteo', icon: '#', perms: ['counts.execute'], wm: true },
   { to: '/wm/pick', label: 'Surtir', icon: '☑', perms: ['picking.execute'], wm: true },
+  { to: '/wm/ship', label: 'Embarcar', icon: '🚚', perms: ['orders.confirm_shipped'], wm: true },
   { to: '/wm/stage', label: 'Staging', icon: '▥', perms: ['picking.execute'], wm: true },
   { to: '/wm/split', label: 'Dividir tarima', icon: '⑂', perms: ['picking.execute'], wm: true },
   { to: '/wm/merge', label: 'Unir tarimas', icon: '⧉', perms: ['picking.execute'], wm: true },

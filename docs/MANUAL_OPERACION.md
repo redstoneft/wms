@@ -199,11 +199,22 @@ Si una recepción o un armado se capturó como una sola tarima pero físicamente
 
 Cuando quedan tarimas con pocas piezas del mismo modelo, en la handheld `Unir tarimas`: escanea la tarima chica (la que se vacía) y luego la tarima destino (de almacén; puede tener otros modelos: queda una tarima mixta y el surtido la encuentra por producto). Todo lo que tenía la chica pasa a la destino; la chica desaparece y su posición queda libre. Físicamente las piezas se llevan a donde está la tarima destino y se retira la etiqueta de la chica. El sistema no deja unir si la tarima chica tiene surtido planeado (primero se surte o se replanea), si tiene piezas dañadas o bloqueadas, o si la destino está vacía. Desde la oficina: Inventario → ficha de la tarima → **Unir a otra tarima**. Lo contrario es `Dividir tarima`.
 
+## EMBARCAR: CONFIRMAR QUE EL PEDIDO YA SALIÓ (segunda etapa del surtido)
+
+Un pedido **surtido** sigue contando como inventario del almacén (en las tarimas de salida) hasta que alguien confirma que salió. `Almacén → Embarcar` lista los pedidos surtidos que siguen en el almacén (el número naranja del botón son los que faltan). Abra el pedido y conteste:
+
+* **Sí, ya fue embarcado** → segundo toque **Confirmar: sale del inventario**. Las piezas surtidas salen del inventario, las tarimas de salida quedan embarcadas y el pedido pasa a *Embarcado* con fecha y quién lo confirmó. Si se surtió menos de lo pedido, el faltante queda anotado en el pedido. No se puede deshacer desde el handheld.
+* **Aún no · sigue en el almacén** → el pedido se queda en la lista para confirmarlo después.
+
+**Revisión pedida por oficina:** el supervisor puede pedir a una persona que revise los pedidos surtidos pendientes (`POST /api/orders/ship-review`). Mientras esa persona tenga pedidos por contestar, el handheld la lleva a *Embarcar* y **no abre ninguna otra función** hasta que conteste cada uno (sí / aún no).
+
 ## RE-RECIBIR UNA TARIMA (tarima revuelta o mal capturada)
 
 **Caja incompleta ya surtida (protocolo):** si el surtidor o el cargador encuentra que una caja ya surtida trae menos piezas, en `Almacén → Re-recibir tarima` escanea la **tarima de salida** del pedido, escanea el producto y teclea las piezas que de verdad trae, con el motivo. El sistema descuenta de la tarima de salida las piezas que no existen, baja lo surtido de esa línea, vuelve a planear la diferencia y la mete a la tarea abierta del surtidor (o crea la tarea) para que vaya por ellas; queda incidencia de caja incompleta. Si se descubre antes de capturar la cantidad, basta con capturar las piezas reales y completar con *Tomar el resto de otra tarima*. Las piezas de más no se registran aquí (se capturan surtiendo).
 
-`Almacén → Re-recibir tarima` (también desde Nueva tarea): escanee el **LPN**, luego escanee **cada producto que trae de verdad** y teclee su cantidad (lo que no escanee se toma como que no está), escriba el motivo y registre. Si su rol aprueba ajustes (supervisor, control de inventarios), el sistema corrige la tarima al momento, con incidencia y auditoría. Si no, queda como **conteo terminado** en esa ubicación: otra persona lo recuenta en `Conteo` y el supervisor lo aprueba; el inventario cambia hasta entonces.
+`Almacén → Re-recibir tarima` (también desde Nueva tarea): escanee el **LPN**, luego escanee **cada producto que trae de verdad** y teclee su cantidad (lo que no escanee se toma como que no está), escriba el motivo y registre. Si su rol aprueba ajustes (supervisor, control de inventarios), el sistema corrige la tarima al momento, con incidencia y auditoría. Si no, queda como **solicitud** para oficina (menú *Solicitudes*): el conteo es **solo de esa tarima** (las demás tarimas de la misma posición no se tocan), compara todo lo que el sistema tiene en ella contra lo que usted escaneó y el inventario no cambia hasta que el supervisor la aprueba. Si la misma tarima se vuelve a contar, la solicitud anterior se cierra sola como sustituida.
+
+**Tarimas que oficina pide contar:** arriba de esa pantalla aparece la lista *Oficina pide contar estas N tarima(s)* (y un número naranja en el botón del menú) con la tarima, su ubicación y el motivo. Vaya a la tarima, tóquela en la lista o escanéela, y capture lo que de verdad trae. Al registrar, sale de la lista. Oficina la pide desde *Solicitudes* con **Que la cuenten de nuevo** (rechaza la solicitud vieja y manda la tarima al handheld) cuando el conteo ya no sirve porque la tarima se movió o se surtió después.
 
 **Nueva recepción desde el handheld**: `Nueva tarea → Recibir mercancía`, escriba el motivo y listo: la recepción se abre en el andén de recibo del almacén (el que esté libre) y pasa directo a `Recibir`. No hay que escanear el andén.
 

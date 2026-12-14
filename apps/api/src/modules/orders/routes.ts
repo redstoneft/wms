@@ -1,9 +1,11 @@
 import { getSettings } from '../settings/routes.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { zAdjustOrderLines, zAllocateOrder, zCancelOrder, zCreateOrder, zForceDeliver, zUuid, zReopenOrder } from '@wms/shared';
+import { zAdjustOrderLines, zAllocateOrder, zCancelOrder, zCreateOrder, zForceDeliver, zShipConfirm, zShipReviewRequest, zUuid, zReopenOrder } from '@wms/shared';
 import { getDb, withTx } from '../../db.js';
+import { fingerprint, runIdempotent } from '../../lib/idempotency.js';
 import * as svc from './service.js';
+import * as ship from './shipping.js';
 import { reopenPicking } from '../wm-tasks/service.js';
 
 export async function orderRoutes(app: FastifyInstance) {
@@ -89,5 +91,33 @@ export async function orderRoutes(app: FastifyInstance) {
   app.post('/orders/cancel', { preHandler: app.requirePermission('orders.manage') }, async (req) => {
     const body = zCancelOrder.extend({ authorization_id: zUuid.optional() }).parse(req.body);
     return withTx((tx) => svc.cancelOrder(tx, req.actor!, body));
+  });
+
+  // ---- second stage of picking: the picker confirms the order left the warehouse ----
+  /** Picked orders still in the building (the ones this user must answer for come first). */
+  app.get('/wm/ship', { preHandler: app.requirePermission('orders.confirm_shipped') }, async (req) => {
+    const q = z.object({ q: z.string().trim().max(60).optional() }).parse(req.query);
+    return withTx((tx) => ship.ordersAwaitingShipment(tx, req.actor!, q));
+  });
+  app.get('/wm/ship/:id', { preHandler: app.requirePermission('orders.confirm_shipped') }, async (req) => {
+    const id = zUuid.parse((req.params as { id: string }).id);
+    return withTx((tx) => ship.shipDetail(tx, id));
+  });
+  /** "Ya fue embarcado": ships exactly what was picked, from the order's own pallets (idempotent). */
+  app.post('/wm/ship/confirm', { preHandler: app.requirePermission('orders.confirm_shipped') }, async (req, reply) => {
+    const body = zShipConfirm.parse(req.body);
+    const r = await runIdempotent(req.actor!, fingerprint('POST', '/wm/ship/confirm', body), async (tx) => ({ status: 200, body: await ship.confirmShipped(tx, req.actor!, body) }));
+    if (r.replayed) reply.header('Idempotent-Replayed', 'true');
+    return r.body;
+  });
+  /** "Aún no": still in the building; nothing moves. */
+  app.post('/wm/ship/not-yet', { preHandler: app.requirePermission('orders.confirm_shipped') }, async (req) => {
+    const body = zShipConfirm.parse(req.body);
+    return withTx((tx) => ship.markNotShipped(tx, req.actor!, body));
+  });
+  /** Office: this user must answer which picked orders already left before using the handheld for anything else. */
+  app.post('/orders/ship-review', { preHandler: app.requirePermission('orders.manage') }, async (req) => {
+    const body = zShipReviewRequest.parse(req.body);
+    return withTx((tx) => ship.requestShipReview(tx, req.actor!, body));
   });
 }

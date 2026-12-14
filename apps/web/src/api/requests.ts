@@ -29,7 +29,7 @@ export interface StaffRequest {
 export interface RequestsView {
   requests: StaffRequest[];
   pending: number;
-  other: { incidents_open: number; receipts_to_close: number; returns_inspecting: number; assemblies_open: number };
+  other: { incidents_open: number; receipts_to_close: number; returns_inspecting: number; assemblies_open: number; recounts_ordered: number };
 }
 export interface RequestDecisionResult {
   id: string;
@@ -43,4 +43,6 @@ export const requestsApi = {
   list: () => api.get<RequestsView>('/requests'),
   pending: () => api.get<{ pending: number }>('/requests/pending'),
   decide: (id: string, body: { decision: 'APPROVE' | 'REJECT'; reason: string }) => api.post<RequestDecisionResult>(`/requests/${id}/decide`, body),
+  /** reject the request and send the floor to count that pallet again (handheld → Re-recibir tarima) */
+  recount: (id: string, reason: string) => api.post<{ id: string; status: string; lpn: string; recount_task_id: string | null; why: string | null }>(`/requests/${id}/recount`, { reason }),
 };

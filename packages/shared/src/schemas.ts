@@ -555,6 +555,8 @@ export const zReplenRule = z.object({
 export const zCreateCount = z.object({
   count_type: z.enum(COUNT_TYPES),
   location_barcodes: z.array(zBarcode).max(500).optional(),
+  /** count_type LPN: the pallets to count (only their own lines are snapshotted) */
+  lpn_codes: z.array(z.string().trim().min(1).max(30)).max(200).optional(),
   sku_codes: z.array(zCode).max(500).optional(),
   zone_id: zUuid.optional(),
   abc_class: z.enum(['A', 'B', 'C']).optional(),
@@ -583,6 +585,12 @@ export const zApproveCount = z.object({
 
 /** Office decision on a staff request (re-receipt, count with differences). */
 export const zRequestDecision = z.object({ decision: z.enum(['APPROVE', 'REJECT']), reason: zReason });
+/** Office asks the floor to count a pallet again (it shows up on the handheld, Re-recibir tarima). */
+export const zLpnRecountOrder = z.object({ lpn_code: z.string().trim().min(1).max(30), reason: zReason });
+/** Handheld: the picker confirms a picked order left the warehouse (or that it is still here). */
+export const zShipConfirm = z.object({ order_id: zUuid, note: z.string().trim().max(300).optional() });
+/** Office: a user must say which picked orders already left before doing anything else on the handheld. */
+export const zShipReviewRequest = z.object({ username: z.string().trim().min(1).max(64), order_ids: z.array(zUuid).max(500).optional() });
 
 // ---- orders ----
 export const zOrderLineInput = z.object({

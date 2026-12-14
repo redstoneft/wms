@@ -55,6 +55,7 @@ Sirva `apps/web/dist` con nginx (config de referencia en `apps/web/nginx.conf`).
 * `GET /api/metrics` (permiso `dashboard.read`) — formato Prometheus: movimientos, LPNs por estado, pedidos por estado, incidencias abiertas, uptime, memoria.
 * Logs JSON (pino) en stdout con `request_id`; `LOG_LEVEL=info` en producción.
 * `ERROR_WEBHOOK_URL` para recibir cada 500 en Slack/Discord.
+* **Vigilante del servidor** (`scripts/wms-watchdog.sh`, cron del host cada 10 min, independiente de la aplicación): salud de la API, los 4 contenedores, antigüedad del último respaldo local y de la copia externa, sincronización SAE por entidad, conciliación del libro (saldos, ubicaciones, negativos), disco, certificado TLS y errores 5xx. Avisa una vez al fallar y una vez al recuperarse, por el bot de Discord del servidor al canal que ya usa el vigilante de SAE (o `WMS_ALERT_CHANNEL`). Estado en `~/.wms_watchdog_state`. Prueba sin publicar: `WMS_WATCHDOG_DRY=1 bash scripts/wms-watchdog.sh`. No puede avisar si se cae el servidor completo: eso requiere un monitor externo.
 * Alertas operativas en el dashboard (`GET /api/dashboard.alerts`): incidencias críticas, pallets > 4 h sin ubicar, embarques bloqueados, ocupación > 90 %.
 
 ## Escalado

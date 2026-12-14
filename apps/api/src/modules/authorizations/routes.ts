@@ -72,10 +72,10 @@ export async function authorizationRoutes(app: FastifyInstance) {
    * (and putaway.override for location overrides) and can never be the operator requesting it. Failed passwords
    * count towards the supervisor's account lockout exactly like a login.
    */
-  app.post('/authorizations/inline', async (req, reply) => {
+  const cfg = loadConfig();
+  app.post('/authorizations/inline', { preHandler: app.requireAuth, config: { rateLimit: { max: cfg.LOGIN_RATE_LIMIT_MAX, timeWindow: '1 minute' } } }, async (req, reply) => {
     const body = zInlineAuthorize.parse(req.body);
     const actor = req.actor!;
-    const cfg = loadConfig();
     const user = await db.users.findUnique({ where: { username: body.username.toLowerCase() }, include: { user_roles: { include: { role: true } } } });
     const dummy = 'scrypt$32768$8$1$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
     const ok = await verifyPassword(body.password, user?.password_hash ?? dummy);

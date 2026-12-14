@@ -1,6 +1,8 @@
 import { lazy, Suspense, type ReactNode } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import type { Permission } from '@wms/shared';
+import { wmTasksApi } from './api/wmTasks';
 import { useAuth } from './auth/AuthContext';
 import { AppShell } from './layout/AppShell';
 import { Spinner } from './components/ui';
@@ -60,6 +62,7 @@ const WmReplenishPage = lazy(() => import('./wm/WmReplenishPage'));
 const WmCountPage = lazy(() => import('./wm/WmCountPage'));
 const WmPickPage = lazy(() => import('./wm/WmPickPage'));
 const WmStagePage = lazy(() => import('./wm/WmStagePage'));
+const WmShipPage = lazy(() => import('./wm/WmShipPage'));
 const WmSplitPage = lazy(() => import('./wm/WmSplitPage'));
 const WmMergePage = lazy(() => import('./wm/WmMergePage'));
 const WmVerifyPage = lazy(() => import('./wm/WmVerifyPage'));
@@ -106,11 +109,25 @@ function Office({ perms, children }: { perms: Permission[]; children: ReactNode 
     </RequireAuth>
   );
 }
+/**
+ * The office can ask a user to say which picked orders already left the warehouse. Until every one is answered that
+ * user's handheld opens only the shipping list (the server keeps the count; this just routes there).
+ */
+function WmGate({ children }: { children: ReactNode }) {
+  const loc = useLocation();
+  const { canAny } = useAuth();
+  const enabled = canAny('orders.confirm_shipped');
+  const pending = useQuery({ queryKey: ['wm-pending'], queryFn: wmTasksApi.pending, enabled, refetchInterval: 60_000, staleTime: 10_000 });
+  if (enabled && (pending.data?.ship_review ?? 0) > 0 && loc.pathname !== '/wm/ship') return <Navigate to="/wm/ship" replace />;
+  return <>{children}</>;
+}
 function Wm({ perms, children }: { perms: Permission[]; children: ReactNode }) {
   return (
     <RequireAuth>
       <Suspense fallback={<FullSpinner />}>
-        <Perm any={perms}>{children}</Perm>
+        <Perm any={perms}>
+          <WmGate>{children}</WmGate>
+        </Perm>
       </Suspense>
     </RequireAuth>
   );
@@ -189,6 +206,7 @@ export default function App() {
         <Route path="/wm/count" element={<Wm perms={['counts.execute']}><WmCountPage /></Wm>} />
         <Route path="/wm/pick" element={<Wm perms={['picking.execute']}><WmPickPage /></Wm>} />
         <Route path="/wm/stage" element={<Wm perms={['picking.execute']}><WmStagePage /></Wm>} />
+        <Route path="/wm/ship" element={<Wm perms={['orders.confirm_shipped']}><WmShipPage /></Wm>} />
         <Route path="/wm/verify" element={<Wm perms={['verification.execute']}><WmVerifyPage /></Wm>} />
         <Route path="/wm/load" element={<Wm perms={['loading.execute']}><WmLoadPage /></Wm>} />
 

@@ -11,6 +11,9 @@ import { createIncident } from '../incidents/service.js';
 export interface CreateCountInput {
   count_type: CountType;
   location_barcodes?: string[];
+  /** count_type LPN: pallets by code (office) or id (internal callers) */
+  lpn_codes?: string[];
+  lpn_ids?: string[];
   sku_codes?: string[];
   zone_id?: string;
   abc_class?: 'A' | 'B' | 'C';
@@ -26,7 +29,21 @@ export interface CreateCountInput {
 export async function createCountTask(tx: Tx, ctx: ActorContext, input: CreateCountInput) {
   let locationIds: string[] = [];
   const skuFilter: string[] = [];
+  const lpnIds: string[] = [...(input.lpn_ids ?? [])];
   switch (input.count_type) {
+    case 'LPN': {
+      for (const code of input.lpn_codes ?? []) {
+        const l = await tx.lpns.findUnique({ where: { code: code.toUpperCase() }, select: { id: true } });
+        if (!l) throw new NotFoundError('LPN', code);
+        lpnIds.push(l.id);
+      }
+      if (!lpnIds.length) throw new RuleError('LPN_REQUIRED', 'lpn_codes required for pallet counts');
+      const rows = await tx.lpns.findMany({ where: { id: { in: lpnIds } }, select: { code: true, current_location_id: true } });
+      const lost = rows.find((r) => !r.current_location_id);
+      if (lost) throw new RuleError('LPN_WITHOUT_LOCATION', `LPN ${lost.code} has no location; it cannot be counted`);
+      locationIds = rows.map((r) => r.current_location_id!);
+      break;
+    }
     case 'LOCATION':
     case 'SCHEDULED':
     case 'INCIDENT': {
@@ -82,7 +99,7 @@ export async function createCountTask(tx: Tx, ctx: ActorContext, input: CreateCo
   const task = await tx.count_tasks.create({
     data: {
       count_type: input.count_type,
-      scope: { location_ids: locationIds, sku_ids: skuFilter },
+      scope: { location_ids: locationIds, sku_ids: skuFilter, ...(lpnIds.length ? { lpn_ids: [...new Set(lpnIds)] } : {}) },
       is_blind: input.is_blind,
       scheduled_for: input.scheduled_for ?? null,
       assigned_to: input.assigned_to ?? null,
@@ -96,6 +113,7 @@ export async function createCountTask(tx: Tx, ctx: ActorContext, input: CreateCo
     SELECT l.current_location_id AS location_id, l.id AS lpn_id, b.sku_id, sum(b.qty)::bigint AS qty
       FROM lpns l JOIN inventory_balances b ON b.lpn_id = l.id AND b.qty > 0
      WHERE l.current_location_id = ANY(${locationIds}::uuid[]) AND (${skuFilter.length === 0} OR b.sku_id = ANY(${skuFilter}::uuid[]))
+       AND (${lpnIds.length === 0} OR l.id = ANY(${lpnIds}::uuid[]))
      GROUP BY l.current_location_id, l.id, b.sku_id`;
   if (snapshot.length) {
     await tx.count_lines.createMany({ data: snapshot.map((s) => ({ count_task_id: task.id, location_id: s.location_id, lpn_id: s.lpn_id, sku_id: s.sku_id, system_qty: s.qty })) });
@@ -121,7 +139,7 @@ export async function taskForCounter(tx: Tx, taskId: string, actor: ActorContext
 }
 
 /** Counter submits what they physically see for (location, lpn?, sku). */
-export async function submitCount(tx: Tx, ctx: ActorContext, input: { count_task_id: string; location_barcode: string; lpn_code?: string; barcode: string; qty: bigint; uom_code?: UomCode; scanned_at?: Date }) {
+export async function submitCount(tx: Tx, ctx: ActorContext, input: { count_task_id: string; location_barcode: string; lpn_code?: string; barcode: string; /** internal callers that already resolved the product */ sku_id?: string; qty: bigint; uom_code?: UomCode; scanned_at?: Date }) {
   // the observation time is when the location was scanned, not when the quantity was keyed in (handheld clocks can drift: accept only a plausible window)
   const now = Date.now();
   const observedAt = input.scanned_at && input.scanned_at.getTime() <= now + 60_000 && input.scanned_at.getTime() >= now - 12 * 3600_000 ? input.scanned_at : new Date();
@@ -133,7 +151,9 @@ export async function submitCount(tx: Tx, ctx: ActorContext, input: { count_task
   const loc = await tx.locations.findFirst({ where: { OR: [{ barcode: input.location_barcode }, { code: input.location_barcode.toUpperCase() }] } });
   if (!loc) throw new NotFoundError('location', input.location_barcode);
   if (!task.scope.location_ids.includes(loc.id)) throw new RuleError('LOCATION_NOT_IN_SCOPE', `Location ${loc.code} is not part of this count`);
-  const { sku, uom_code } = await resolveSkuBarcode(tx, input.barcode);
+  const { sku, uom_code } = input.sku_id
+    ? { sku: await tx.skus.findUniqueOrThrow({ where: { id: input.sku_id }, select: { id: true, code: true } }), uom_code: 'PIECE' as UomCode }
+    : await resolveSkuBarcode(tx, input.barcode);
   const { base } = await toBaseQty(tx, sku.id, input.qty, input.uom_code ?? uom_code);
   let lpnId: string | null = null;
   if (input.lpn_code) {
@@ -205,9 +225,12 @@ export async function finishCounting(tx: Tx, ctx: ActorContext, taskId: string) 
  */
 export async function approveCount(tx: Tx, ctx: ActorContext, input: { count_task_id: string; decision: 'APPROVE' | 'REJECT'; reason: string }) {
   if (!ctx.permissions.has('counts.approve')) throw new ForbiddenError('Approving count adjustments requires counts.approve');
-  const rows = await tx.$queryRaw<{ id: string; status: string; incident_id: string | null }[]>`SELECT id, status, incident_id FROM count_tasks WHERE id = ${input.count_task_id}::uuid FOR UPDATE`;
+  const rows = await tx.$queryRaw<{ id: string; status: string; incident_id: string | null; scope: CountScope }[]>`SELECT id, status, incident_id, scope FROM count_tasks WHERE id = ${input.count_task_id}::uuid FOR UPDATE`;
   const task = rows[0];
   if (!task) throw new NotFoundError('count task', input.count_task_id);
+  // the task's own adjustments never make its other lines stale; a pallet count only looks at that pallet's movements
+  const since = { excludeTaskId: task.id, lpnOnly: isLpnScope(task.scope) };
+  const scopeLocations = new Set(task.scope.location_ids ?? []);
   if (task.status !== 'PENDING_APPROVAL') throw new RuleError('TASK_STATUS', `Count task is ${task.status}; only PENDING_APPROVAL tasks can be approved`);
   const lines = await tx.count_lines.findMany({ where: { count_task_id: task.id, status: 'VARIANCE' }, include: { sku: true } });
   if (input.decision === 'REJECT') {
@@ -231,7 +254,7 @@ export async function approveCount(tx: Tx, ctx: ActorContext, input: { count_tas
         skipped.push({ line_id: l.id, reason: 'NO_LPN' });
         continue;
       }
-      if (observed && (await movedSince(tx, null, l.location_id, observed))) {
+      if (observed && (await movedSince(tx, null, l.location_id, observed, { excludeTaskId: task.id }))) {
         await tx.count_lines.update({ where: { id: l.id }, data: { status: 'RECOUNT', recount_qty: null, final_qty: null } });
         skipped.push({ line_id: l.id, reason: 'INVENTORY_MOVED_SINCE_COUNT' });
         continue;
@@ -257,8 +280,11 @@ export async function approveCount(tx: Tx, ctx: ActorContext, input: { count_tas
     const available = cur[0]?.available ?? 0n;
     // quantity or location changed since the snapshot, OR the pallet/spot had any movement after the physical observation
     // (a pallet put away after the count was never "not found": it simply was not there yet)
-    if (currentQty !== l.system_qty || lpn.current_location_id !== l.location_id || (observed && (await movedSince(tx, l.lpn_id, l.location_id, observed)))) {
-      await tx.count_lines.update({ where: { id: l.id }, data: { status: 'RECOUNT', recount_qty: null, final_qty: null } });
+    if (currentQty !== l.system_qty || lpn.current_location_id !== l.location_id || (observed && (await movedSince(tx, l.lpn_id, l.location_id, observed, since)))) {
+      // back to recount against what the pallet holds NOW, where it is NOW: the next count can be applied instead of failing for the same reason
+      const here = lpn.current_location_id ?? l.location_id;
+      await tx.count_lines.update({ where: { id: l.id }, data: { status: 'RECOUNT', recount_qty: null, final_qty: null, system_qty: currentQty, location_id: here } });
+      scopeLocations.add(here);
       skipped.push({ line_id: l.id, reason: 'INVENTORY_MOVED_SINCE_COUNT' });
       continue;
     }
@@ -282,19 +308,49 @@ export async function approveCount(tx: Tx, ctx: ActorContext, input: { count_tas
     adjusted++;
   }
   const status = skipped.some((s) => s.reason === 'INVENTORY_MOVED_SINCE_COUNT') ? 'RECOUNT' : 'APPROVED';
-  await tx.count_tasks.update({ where: { id: task.id }, data: { status, approved_by: ctx.userId, approved_at: new Date(), notes: input.reason } });
+  await tx.count_tasks.update({ where: { id: task.id }, data: { status, approved_by: ctx.userId, approved_at: new Date(), notes: input.reason, ...(scopeLocations.size !== (task.scope.location_ids ?? []).length ? { scope: { ...task.scope, location_ids: [...scopeLocations] } } : {}) } });
   await tx.incidents.update({ where: { id: incident.id }, data: { status: adjusted ? 'RESOLVED' : 'IN_REVIEW', resolution: `${adjusted} ajuste(s) aplicados; ${skipped.length} omitidos`, resolved_by: ctx.userId, resolved_at: new Date() } });
   await audit(tx, ctx, { action: 'count.approve', entity_type: 'count_task', entity_id: task.id, after: { adjusted, skipped, status, created_lpns: created_lpns.map((c) => c.lpn) }, reason: input.reason });
   return { status, adjusted, skipped, created_lpns, incident_id: incident.id };
 }
 
 
-/** Any ledger movement that touched the pallet or the spot after the physical observation: the count no longer describes what is there. */
-export async function movedSince(tx: Tx, lpnId: string | null, locationId: string, since: Date): Promise<boolean> {
+export interface CountScope {
+  location_ids: string[];
+  sku_ids?: string[];
+  lpn_ids?: string[];
+}
+/** A count of specific pallets (re-receipts): only those pallets are in it. */
+export function isLpnScope(scope: CountScope | null | undefined): boolean {
+  return Array.isArray(scope?.lpn_ids) && scope.lpn_ids.length > 0;
+}
+
+/**
+ * Any ledger movement that touched the pallet or the spot after the physical observation: the count no longer describes
+ * what is there. `excludeTaskId` leaves out the adjustments this same count task wrote (approving line 1 must not make
+ * line 2 stale); `lpnOnly` ignores what happened to OTHER pallets of the same location (pallet counts).
+ */
+export async function movedSince(tx: Tx, lpnId: string | null, locationId: string, since: Date, opts: { excludeTaskId?: string; lpnOnly?: boolean } = {}): Promise<boolean> {
+  const exclude = opts.excludeTaskId ?? null;
+  const lpnOnly = !!opts.lpnOnly && !!lpnId;
   const rows = await tx.$queryRaw<{ n: bigint }[]>`SELECT count(*)::bigint AS n FROM inventory_movements
-    WHERE occurred_at > ${since.toISOString()}::timestamptz AND (from_location_id = ${locationId}::uuid OR to_location_id = ${locationId}::uuid
-      OR (${lpnId}::uuid IS NOT NULL AND (from_lpn_id = ${lpnId}::uuid OR to_lpn_id = ${lpnId}::uuid)))`;
+    WHERE occurred_at > ${since.toISOString()}::timestamptz
+      AND (${exclude}::text IS NULL OR reference_type IS DISTINCT FROM 'count_task' OR reference_id IS DISTINCT FROM ${exclude}::text)
+      AND ((NOT ${lpnOnly} AND (from_location_id = ${locationId}::uuid OR to_location_id = ${locationId}::uuid))
+        OR (${lpnId}::uuid IS NOT NULL AND (from_lpn_id = ${lpnId}::uuid OR to_lpn_id = ${lpnId}::uuid)))`;
   return (rows[0]?.n ?? 0n) > 0n;
+}
+
+/** A count that will never be finished (wrong scope, pallet gone, duplicated): closed with a reason, nothing is adjusted. */
+export async function cancelCountTask(tx: Tx, ctx: ActorContext, input: { count_task_id: string; reason: string }) {
+  const rows = await tx.$queryRaw<{ id: string; status: string; notes: string | null }[]>`SELECT id, status, notes FROM count_tasks WHERE id = ${input.count_task_id}::uuid FOR UPDATE`;
+  const task = rows[0];
+  if (!task) throw new NotFoundError('count task', input.count_task_id);
+  if (!['PENDING', 'IN_PROGRESS', 'RECOUNT', 'PENDING_APPROVAL'].includes(task.status)) throw new RuleError('TASK_STATUS', `Count task is ${task.status}; only open counts can be cancelled`);
+  const lines = await tx.count_lines.updateMany({ where: { count_task_id: task.id, status: { in: ['PENDING', 'COUNTED', 'RECOUNT', 'VARIANCE'] } }, data: { status: 'REJECTED' } });
+  await tx.count_tasks.update({ where: { id: task.id }, data: { status: 'CANCELLED', completed_at: new Date(), notes: `${task.notes ?? ''}\n[CANCELADO por ${ctx.username}] ${input.reason}`.trim() } });
+  await audit(tx, ctx, { action: 'count.cancel', entity_type: 'count_task', entity_id: task.id, before: { status: task.status }, after: { status: 'CANCELLED', lines: lines.count }, reason: input.reason });
+  return { id: task.id, status: 'CANCELLED', lines: lines.count };
 }
 
 // ---------------------------------------------------------------------------

@@ -73,7 +73,7 @@ function Flow() {
       <div>
         <StepBar text="ELIGE UNA TAREA DE CONTEO" />
         <WmList
-          items={tasks.data}
+          items={tasks.data?.filter((t) => t.count_type !== 'LPN')}
           keyOf={(t) => t.id}
           empty="No tienes conteos asignados"
           onSelect={(t) => {

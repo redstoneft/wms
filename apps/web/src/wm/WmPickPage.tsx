@@ -266,10 +266,13 @@ function Flow() {
         {head}
         <BigValue label="Tarimas de salida" value={String(v.pallets.length)} tone="ok" />
         <OutboundPallets taskId={v.task.id} pallets={v.pallets} orderDestination={v.order.destination} busy={busy} setBusy={setBusy} onChanged={(pallets) => { const nv = { ...v, pallets }; qc.setQueryData(['pick-task', v.task.id], nv); if (completed) setCompleted(nv); }} />
-        <div className="mt-2 text-center text-lg text-slate-300">Pega la etiqueta a cada tarima, llévalas al carril de staging {v.staging?.code ?? ''} y escanéalas en STAGING.</div>
+        <div className="mt-2 text-center text-lg text-slate-300">Pega la etiqueta a cada tarima, llévalas al carril de staging {v.staging?.code ?? ''} y escanéalas en STAGING. Cuando el pedido salga del almacén, márcalo en EMBARCAR.</div>
         <div className="mt-4 grid gap-2">
           <BigButton tone="primary" onClick={() => nav('/wm/stage')}>
             Ir a staging
+          </BigButton>
+          <BigButton tone="success" onClick={() => nav('/wm/ship')} testId="pick-go-ship">
+            Ya se embarcó · ir a Embarcar
           </BigButton>
           <BigButton tone="neutral" onClick={() => nav('/wm/split')}>
             Dividir una tarima (altura / otro destino)

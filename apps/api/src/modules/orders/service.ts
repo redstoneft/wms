@@ -86,7 +86,7 @@ export async function acceptOrder(tx: Tx, ctx: ActorContext, orderId: string) {
   return updated;
 }
 
-async function lockOrder(tx: Tx, orderId: string) {
+export async function lockOrder(tx: Tx, orderId: string) {
   const rows = await tx.$queryRaw<{ id: string; status: string; version: number; order_number: string; picker_id: string | null; shipment_id: string | null }[]>`
     SELECT id, status, version, order_number, picker_id, shipment_id FROM orders WHERE id = ${orderId}::uuid FOR UPDATE`;
   const o = rows[0];

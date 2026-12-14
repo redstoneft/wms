@@ -830,6 +830,14 @@ model orders {
   picker_id     String?   @db.Uuid
   verifier_id   String?   @db.Uuid
   verified_at   DateTime? @db.Timestamptz(6)
+  // second stage of picking: confirmed on the handheld that the order left the warehouse
+  shipped_at    DateTime? @db.Timestamptz(6)
+  shipped_by    String?   @db.Uuid
+  // "which of these already left?": the office asks a user; SHIPPED | NOT_YET once answered
+  ship_review_user_id      String?   @db.Uuid
+  ship_review_requested_at DateTime? @db.Timestamptz(6)
+  ship_review_answer       String?   @db.VarChar(10)
+  ship_review_answered_at  DateTime? @db.Timestamptz(6)
   notes         String?
   version       Int       @default(1)
   created_at    DateTime  @default(now()) @db.Timestamptz(6)

@@ -1,6 +1,7 @@
 // /wm/recount — re-receive a pallet: scan the LPN, then scan what it REALLY holds product by product with quantities.
 // Supervisors get the adjustments applied at once; other roles leave a finished count for recount/approval.
 import { useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import type { UomCode } from '@wms/shared';
 import { inventoryApi } from '../api/inventory';
@@ -31,6 +32,9 @@ export default function WmRecountPage() {
 function Flow() {
   const wm = useWm();
   const nav = useNavigate();
+  const qc = useQueryClient();
+  // pallets the office asked to be counted again
+  const asked = useQuery({ queryKey: ['wm-recount-orders'], queryFn: wmTasksApi.recountOrders, refetchInterval: 60_000 });
   const [lpn, setLpn] = useState<{ code: string; location: string; outbound: string | null; contents: { sku_code: string; description: string; qty: string }[] } | null>(null);
   const [lines, setLines] = useState<Line[]>([]);
   const [pending, setPending] = useState<Omit<Line, 'qty' | 'uom_code'> | null>(null);
@@ -74,7 +78,9 @@ function Flow() {
       const r = await wmTasksApi.recountLpn({ lpn_code: lpn.code, purpose: purpose.trim(), lines: lines.map((l) => ({ sku_code: l.sku_code, qty: l.qty, uom_code: l.uom_code })) });
       setResult(r);
       setStep('DONE');
-      wm.ok(r.mode === 'OUTBOUND' ? `PEDIDO ${r.order_number} CORREGIDO · ${r.replanned?.added ?? 0} LÍNEA(S) POR SURTIR DE NUEVO` : r.mode === 'APPLIED' ? 'TARIMA CORREGIDA EN EL SISTEMA' : 'RECUENTO REGISTRADO · FALTA SEGUNDA CUENTA Y APROBACIÓN');
+      void qc.invalidateQueries({ queryKey: ['wm-recount-orders'] });
+      void qc.invalidateQueries({ queryKey: ['wm-pending'] });
+      wm.ok(r.mode === 'OUTBOUND' ? `PEDIDO ${r.order_number} CORREGIDO · ${r.replanned?.added ?? 0} LÍNEA(S) POR SURTIR DE NUEVO` : r.mode === 'APPLIED' ? 'TARIMA CORREGIDA EN EL SISTEMA' : r.status === 'CLOSED' ? 'CONTADA · COINCIDE CON EL SISTEMA' : 'CONTEO REGISTRADO · OFICINA LO APRUEBA');
     } catch (e) {
       wm.fail(e);
     } finally {
@@ -96,6 +102,24 @@ function Flow() {
         <StepBar text="1 · ESCANEA LA TARIMA QUE VAS A RE-RECIBIR" />
         <ScanInput label="LPN" autoUpper onScan={onLpn} disabled={busy} testId="recount-lpn" />
         <div className="mt-2 text-xs text-slate-400">Después escaneas cada producto que trae de verdad y su cantidad. Lo que no escanees se toma como que no está.</div>
+        {(asked.data?.orders.length ?? 0) > 0 && (
+          <div className="mt-4" data-testid="recount-orders">
+            <div className="mb-2 rounded-xl bg-amber-400 px-3 py-2 text-center text-base font-black uppercase text-amber-950">Oficina pide contar estas {asked.data!.orders.length} tarima(s)</div>
+            <div className="flex flex-col gap-2">
+              {asked.data!.orders.map((o) => (
+                <button key={o.id} type="button" disabled={busy} onClick={() => void onLpn(o.lpn)} className="min-h-16 w-full rounded-2xl bg-slate-800 px-4 py-3 text-left text-white active:bg-slate-700">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-xl font-black">{o.lpn}</span>
+                    <span className="font-mono text-lg font-bold text-sky-300">{o.location ?? '—'}</span>
+                  </div>
+                  <div className="text-sm text-slate-300">
+                    {o.order_number ? `Tarima de salida del pedido ${o.order_number} · ` : ''}el sistema tiene {fmtQty(o.pieces)} pzas{o.purpose ? ` · ${o.purpose}` : ''}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     );
   if (step === 'LINES' && lpn)
@@ -184,7 +208,7 @@ function Flow() {
   if (step === 'DONE' && result)
     return (
       <div>
-        <StepBar text={result.mode === 'OUTBOUND' ? `PEDIDO ${result.order_number} CORREGIDO` : result.mode === 'APPLIED' ? 'TARIMA CORREGIDA' : 'RECUENTO REGISTRADO'} />
+        <StepBar text={result.mode === 'OUTBOUND' ? `PEDIDO ${result.order_number} CORREGIDO` : result.mode === 'APPLIED' ? 'TARIMA CORREGIDA' : result.status === 'CLOSED' ? 'TARIMA CONTADA · SIN DIFERENCIAS' : 'CONTEO REGISTRADO'} />
         <BigValue label="Tarima" value={`${result.lpn} · ${result.location}`} tone="ok" />
         <ul className="mt-3 grid gap-1 font-mono text-base" data-testid="recount-deltas">
           {result.deltas.map((d) => (
@@ -199,7 +223,7 @@ function Flow() {
         <div className="mt-3 text-sm text-slate-300">
           {result.mode === 'OUTBOUND'
             ? `Las piezas que faltaban salieron de la tarima de salida y el pedido vuelve a necesitarlas: ${result.replanned?.added ? `${result.replanned.added} línea(s) nuevas en la tarea de surtido, ve por ellas.` : 'no hay existencia para volver a planearlas; quedan pendientes.'}${result.replanned?.short.length ? ` Sin existencia: ${result.replanned.short.join(', ')}.` : ''} Queda incidencia por la caja incompleta.`
-            : result.mode === 'APPLIED' ? 'Los ajustes ya están en el inventario, con incidencia y auditoría a tu nombre.' : 'Como tu rol no aprueba ajustes, quedó como conteo terminado: otra persona debe recontar (Conteo) y el supervisor aprobar. El inventario cambia hasta entonces.'}
+            : result.mode === 'APPLIED' ? 'Los ajustes ya están en el inventario, con incidencia y auditoría a tu nombre.' : result.status === 'CLOSED' ? 'Lo que contaste coincide con el sistema: no hay nada que ajustar.' : 'Tu conteo de esta tarima quedó registrado. Oficina lo revisa en Solicitudes y al aprobarlo el inventario queda como lo contaste. No hace falta que otra persona la cuente.'}
         </div>
         <div className="mt-4 grid gap-2">
           <BigButton tone="primary" onClick={reset}>

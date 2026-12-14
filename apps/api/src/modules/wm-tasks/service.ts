@@ -11,8 +11,8 @@ import { toBaseQty } from '../../lib/lookup.js';
 import { createReceipt } from '../inbound/service.js';
 import { adjustInventory, changeInventoryStatus } from '../inventory/service.js';
 import { getSettings } from '../settings/routes.js';
-import { finishCounting, submitCount } from '../counts/service.js';
-import { createCountTask } from '../counts/service.js';
+import { createCountTask, finishCounting, submitCount } from '../counts/service.js';
+import { closeRecountOrders, supersedeRecountRequests } from '../requests/service.js';
 import { resolveImportSku } from '../imports/service.js';
 import { freeOrderNumber, acceptOrder, allocateOrder, createOrder } from '../orders/service.js';
 import { createIncident } from '../incidents/service.js';
@@ -118,12 +118,19 @@ export async function createHandheldOrder(tx: Tx, ctx: ActorContext, input: Hand
 
 /**
  * Re-receive a pallet: the operator scans what the pallet really holds. Whoever may approve counts gets the
- * adjustments applied at once (audited, one incident per product); anyone else leaves a finished count on the
- * pallet's location (recount by a second person + supervisor approval, the normal control), never a silent change.
+ * adjustments applied at once (audited, one incident per product); anyone else leaves a finished count of THAT PALLET
+ * ONLY (count type LPN: the neighbours in the same location are never touched) for the office to approve or reject
+ * in Solicitudes, never a silent change. A newer count of the pallet replaces the older requests still waiting, and
+ * closes the recount the office may have ordered for it.
  */
 export async function recountLpn(tx: Tx, ctx: ActorContext, input: LpnRecountInput) {
   const lpn = await lockLpnByCode(tx, input.lpn_code.trim().toUpperCase());
-  if (['PICKING', 'STAGED'].includes(lpn.status) && lpn.order_id) return recountOutboundLpn(tx, ctx, lpn, input);
+  if (['PICKING', 'STAGED'].includes(lpn.status) && lpn.order_id) {
+    const r = await recountOutboundLpn(tx, ctx, lpn, input);
+    await supersedeRecountRequests(tx, ctx, lpn, null);
+    await closeRecountOrders(tx, ctx, lpn, 'tarima de salida corregida en el handheld');
+    return r;
+  }
   if (!['STORED', 'OPEN'].includes(lpn.status) || !lpn.current_location_id) throw new RuleError('LPN_STATUS', `LPN ${lpn.code} is ${lpn.status}; only stored pallets can be re-received`);
   const loc = await tx.locations.findUniqueOrThrow({ where: { id: lpn.current_location_id } });
   const balances = (await lockBalances(tx, lpn.id)).filter((b) => b.qty > 0n);
@@ -152,16 +159,21 @@ export async function recountLpn(tx: Tx, ctx: ActorContext, input: LpnRecountInp
       if (delta === 0n) continue;
       await adjustInventory(tx, ctx, { lpn_code: lpn.code, sku_code: d.sku, direction: delta > 0n ? 'IN' : 'OUT', qty: delta > 0n ? delta : -delta, uom_code: 'PIECE', reason });
     }
+    await supersedeRecountRequests(tx, ctx, lpn, null);
+    await closeRecountOrders(tx, ctx, lpn, 're-recibida y aplicada al momento');
     await audit(tx, ctx, { action: 'lpn.recount_applied', entity_type: 'lpn', entity_id: lpn.id, after: { location: loc.code, deltas }, reason: input.purpose });
     return { mode: 'APPLIED' as const, lpn: lpn.code, location: loc.code, deltas, task_id: null, status: 'APPLIED' };
   }
-  // no approval rights: leave a count on the pallet's location with the operator's figures, following the normal control
-  const task = await createCountTask(tx, ctx, { count_type: 'LOCATION', location_barcodes: [loc.barcode], assigned_to: ctx.userId, is_blind: true, notes: reason });
-  for (const id of skuIds) {
-    const code = deltas.find((d) => d.sku === (counted.get(id)?.code ?? d.sku))?.sku;
-    await submitCount(tx, ctx, { count_task_id: task.id, location_barcode: loc.barcode, lpn_code: lpn.code, barcode: code ?? '', qty: counted.get(id)?.qty ?? 0n, uom_code: 'PIECE' });
+  // no approval rights: leave a count of THIS pallet with the operator's figures for the office to decide.
+  // Only what the operator captured is submitted, by product id; what the pallet has in the system and was not captured
+  // stays unanswered and the closing takes it as "not there" (0).
+  const task = await createCountTask(tx, ctx, { count_type: 'LPN', lpn_ids: [lpn.id], assigned_to: ctx.userId, is_blind: true, notes: reason });
+  for (const [id, c] of counted) {
+    await submitCount(tx, ctx, { count_task_id: task.id, location_barcode: loc.barcode, lpn_code: lpn.code, barcode: c.code, sku_id: id, qty: c.qty, uom_code: 'PIECE' });
   }
   const fin = await finishCounting(tx, ctx, task.id);
+  await supersedeRecountRequests(tx, ctx, lpn, task.id);
+  await closeRecountOrders(tx, ctx, lpn, `contada en el handheld (solicitud ${task.id.slice(0, 8)})`);
   await audit(tx, ctx, { action: 'lpn.recount_submitted', entity_type: 'lpn', entity_id: lpn.id, after: { location: loc.code, deltas, count_task: task.id, status: fin.status }, reason: input.purpose });
   return { mode: 'COUNT' as const, lpn: lpn.code, location: loc.code, deltas, task_id: task.id, status: fin.status };
 }

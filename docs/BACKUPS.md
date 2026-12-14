@@ -43,3 +43,15 @@ Resultado de la última ejecución local (base de pruebas, 3,280 movimientos): `
 * **RPO**: ≤ 6 h con el intervalo por defecto (reducir `BACKUP_INTERVAL_SECONDS` o activar WAL archiving/PITR si se requiere menos).
 * **RTO objetivo**: < 1 h. Pasos: levantar `db` limpio → `scripts/restore.sh <último dump> wms` con `FORCE_PRODUCTION_RESTORE=yes` → restaurar `uploads` → `docker compose up -d api web` → verificar `GET /api/health/ready` y `GET /api/inventory/reconcile` (0 discrepancias) → conteo cíclico de verificación en zonas con movimientos posteriores al RPO.
 * Los movimientos ocurridos entre el último backup y el fallo deben reconstruirse desde las etiquetas físicas (cada LPN lleva su código) mediante conteos; el ledger nunca se edita a mano.
+
+## Copia fuera del servidor (desde 2026-12-13)
+
+Los dumps del contenedor `wms-backup` viven en el mismo disco que la base; `scripts/offsite-backup.sh` (cron del host, cada hora) sube cada dump nuevo y su `.sha256` a un bucket **privado** de Supabase Storage (`BACKUP_OFFSITE_BUCKET`, por omisión `wms-respaldos`; URL y llave secreta de `BACKUP_OFFSITE_URL/KEY` o, si no existen, las de `SAE_SUPABASE_*`), verifica que el más reciente esté completo y deja constancia en `~/.wms_watchdog_state/offsite_last_ok` (el vigilante avisa si pasan más de 8 h). Retención remota: los 8 más recientes y después el primero de cada día por 14 días.
+
+```bash
+scripts/offsite-backup.sh --list                       # qué hay en el bucket
+scripts/offsite-backup.sh --fetch wms-AAAAMMDDTHHMMSSZ.dump /tmp/r   # baja y valida el sha256
+scripts/restore.sh /tmp/r/wms-AAAAMMDDTHHMMSSZ.dump    # ver RESTORE.md
+```
+
+Los dumps no van cifrados (el bucket es privado y solo abre con la llave secreta). El archivo `.env.production` **no** se copia: sin `APP_ENCRYPTION_KEY` no se pueden leer los secretos MFA de una base restaurada, así que debe guardarse aparte (gestor de contraseñas).
