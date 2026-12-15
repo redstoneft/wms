@@ -446,7 +446,8 @@ export async function syncSkus(ctx: ActorContext, trigger: 'SCHEDULED' | 'MANUAL
           // SAE SKUs that stood for one of this product's keys or models (per-key rows of the first import, or a model
           // that the platform later tied to this GTIN) fold into the product — never another product of this run
           const refs = [...new Set(p.keys.flatMap((k) => [k.key, k.model]))].filter((r) => !productRefs.has(r) || r === p.model);
-          const legacy = await tx.skus.findMany({ where: { external_source: 'SAE', external_ref: { in: refs }, id: { not: sku.id } }, select: { id: true, code: true, external_ref: true } });
+          // (a SKU joined by hand to another product is a pointer that must stay: absorbing it would delete it and the next run would create it again)
+          const legacy = await tx.skus.findMany({ where: { external_source: 'SAE', external_ref: { in: refs }, id: { not: sku.id }, merged_into_id: null }, select: { id: true, code: true, external_ref: true } });
           for (const l of legacy) if (!productRefs.has(l.external_ref!) || l.external_ref === p.model) if (await absorbLegacySku(tx, ctx, l, sku, c)) merged++;
           // UoM: PIECE always; CASE only when known and not already defined differently
           await tx.sku_uoms.upsert({ where: { sku_id_uom_code: { sku_id: sku.id, uom_code: 'PIECE' } }, create: { sku_id: sku.id, uom_code: 'PIECE', base_qty: 1n }, update: {} });

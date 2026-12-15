@@ -230,6 +230,20 @@ Cada solicitud muestra quién la hizo, cuándo, su motivo y, por producto: lo qu
 
 La misma pantalla trae accesos con contador a lo demás que espera atención: incidencias abiertas, recepciones por cerrar, devoluciones en inspección y armados en proceso. Permiso: `counts.approve` (supervisor y administrador).
 
+## UNIR DOS CLAVES DEL MISMO PRODUCTO (supervisor o administrador)
+
+Pasa cuando la mercancía se cargó con una clave (por ejemplo la del cliente, `513637`) y la caja o SAE la conocen con otra (`TZED14A`): el sistema las ve como dos productos, uno con toda la existencia y otro en ceros. Un pedido capturado con la clave en ceros no se puede surtir y un conteo hecho con ella sale como "falta todo de uno y sobra todo del otro".
+
+Se unen con `POST /api/skus/merge` `{ from_code, into_code, reason }` (permiso `masterdata.manage`): `from_code` es la clave duplicada (la que está en ceros) e `into_code` la que tiene la existencia.
+
+* La clave duplicada **no se borra**: queda inactiva, apuntando a la otra. Escanear su caja, su GTIN o teclear su clave lleva al producto que tiene la existencia, y la sincronización con SAE ya no la vuelve a crear como producto aparte.
+* Solo se puede unir una clave **sin existencia y sin movimientos**. Si ya tiene mercancía, primero se pasa con un conteo.
+* Si las dos claves dicen distinta cantidad por caja, no se unen hasta corregir el empaque.
+* Las órdenes de compra abiertas sin recepciones y los pedidos que nadie ha empezado pasan a la clave que queda.
+* Los pedidos **ya en proceso** no se tocan: la respuesta los lista (`orders_in_process`) para corregirlos uno por uno con *Ajustar cantidades*.
+* Las solicitudes de conteo que estaban esperando decisión se corrigen solas: lo contado con la clave duplicada se suma al producto que queda; si con eso ya no hay diferencia, la solicitud se cierra.
+* Queda en bitácora como `sku.merge` con el motivo.
+
 ## NUEVA TAREA (el operador crea su propia tarea)
 
 `Almacén → Nueva tarea` permite empezar trabajo sin esperar a que el supervisor lo asigne: **recibir mercancía** (abre una recepción en el andén que escanee), **surtir un pedido** (escanee o escriba el número; si el pedido ya existe el sistema asigna inventario y la tarea queda a su nombre; si **no existe**, elija el cliente y el pedido se crea ahí mismo en **surtido libre**), **contar una ubicación** (conteo a ciegas de ese hueco) o **ubicar una tarima** que quedó sin tarea de acomodo. Siempre pide **para qué** se hace (mínimo 5 letras): queda en la tarea y en la auditoría con su usuario. Solo puede crear tareas del tipo que su rol ejecuta.

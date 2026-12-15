@@ -382,4 +382,25 @@ describe('SAE → WMS synchronisation', () => {
     tables.pedidos!.find((x) => x.id === 'p-8')!.estatus = 'nuevo';
     await expectReconciled();
   });
+
+  it('a SKU joined by hand to another product stays a pointer through the SAE sync: it is neither deleted nor created again', async () => {
+    // the stock lives under the customer's clave (no GTIN); SAE and the box know the product as TZSP
+    await sql(`INSERT INTO skus (code, description, external_source, external_ref, model_code) VALUES ('513999', 'TAZA SPLASH ALSUPER', 'SAE', '513999', '513999')`);
+    await sql(`INSERT INTO sku_uoms (sku_id, uom_code, base_qty) SELECT id, 'PIECE', 1 FROM skus WHERE code = '513999'`);
+    tables.sae_inve01!.push({ cve_art: '513999', descr: 'TAZA SPLASH ALSUPER', lin_prod: 'CERAM', uni_med: 'pz', uni_emp: 1, fac_conv: 1, peso: 0, con_lote: 'N', status: 'A' });
+    const m = await sup.post('/skus/merge', { from_code: 'TZSP', into_code: '513999', reason: 'misma taza, dos claves' });
+    expect(m.status, JSON.stringify(m.body)).toBe(200);
+    const before = (await sql<{ n: bigint }>(`SELECT count(*) AS n FROM skus`))[0]!.n;
+    for (let i = 0; i < 2; i++) {
+      const r = await sup.post('/sae/sync', { entities: ['skus'] });
+      expect(r.body.results[0], JSON.stringify(r.body.results[0])).toMatchObject({ status: 'OK', created: 0 });
+      const ptr = await sql<{ is_active: boolean; into: string | null }>(`SELECT s.is_active, k.code AS into FROM skus s LEFT JOIN skus k ON k.id = s.merged_into_id WHERE s.code = 'TZSP'`);
+      expect(ptr).toEqual([{ is_active: false, into: '513999' }]);
+      expect((await sql<{ n: bigint }>(`SELECT count(*) AS n FROM skus`))[0]!.n).toBe(before);
+    }
+    // the GTIN on the box and the SAE clave both land on the product that holds the stock
+    expect((await sup.get('/skus/by-barcode/7500462456313')).body).toMatchObject({ sku: { code: '513999' } });
+    expect((await sup.get('/skus/by-barcode/TZSP')).body).toMatchObject({ sku: { code: '513999' } });
+    expect((await sql<{ is_active: boolean }>(`SELECT is_active FROM skus WHERE code = '513999'`))[0]!.is_active).toBe(true);
+  });
 });

@@ -49,6 +49,7 @@ Hoy el espejo crudo replica 9 tablas y **no** incluye `CVES_ALTER01` ni `OBS_DOC
 * Pedidos de clientes: solo se importan los que la plataforma de pedidos tiene en estatus **validado** y con fecha ≥ la **fecha de arranque** (`Configuración → Importar pedidos desde`). Los ya facturados/timbrados (`factura_creada`, `timbrada`, `completo`) o aún en validación (`nuevo`, `con_errores`, `revisar_manual`) se omiten: no son trabajo del almacén. Un pedido que ya está en surtido nunca se reescribe; si la plataforma lo cancela, el WMS lo cancela o abre incidencia.
 * Automática cada `SAE_SYNC_INTERVAL_MINUTES` (30) en la API, con bloqueo advisory para que solo una instancia sincronice.
 * Manual: `POST /api/sae/sync` (`{ "entities": ["skus", ...] }` opcional), permiso `imports.run`.
+* Claves unidas a mano (`POST /api/skus/merge`, ver manual de operación): la clave duplicada queda como puntero (`skus.merged_into_id`). La sincronización la respeta: el producto de SAE vive en la clave que queda, y el puntero ni se borra ni se vuelve a crear (antes de 2026-12-14 la corrida lo absorbía y la siguiente lo recreaba como producto aparte).
 * Estado: `GET /api/sae/status` (configuración sin claves, frescura de ambas fuentes, conteos en el WMS, último run por entidad). Historial: `GET /api/sae/runs`.
 * Cada corrida queda en `integration_runs` (filas origen, creados, actualizados, omitidos, errores por referencia) y en la auditoría.
 

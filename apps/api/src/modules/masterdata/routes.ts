@@ -7,6 +7,7 @@ import { audit } from '../../lib/audit.js';
 import { decryptSecret, encryptSecret, generateToken, sha256 } from '../../lib/crypto.js';
 import { loadConfig } from '../../config.js';
 import { publicOrigin } from '../../lib/public-origin.js';
+import { mergeSku } from './merge.js';
 
 const zList = z.object({
   q: z.string().trim().max(100).optional(),
@@ -142,6 +143,12 @@ export async function masterDataRoutes(app: FastifyInstance) {
     });
     reply.status(201);
     return sku;
+  });
+
+  // two claves of the same physical product: the duplicate becomes a pointer to the one that holds the stock
+  app.post('/skus/merge', { preHandler: app.requirePermission('masterdata.manage') }, async (req) => {
+    const body = z.object({ from_code: z.string().trim().min(1).max(64), into_code: z.string().trim().min(1).max(64), reason: z.string().trim().min(5).max(500) }).parse(req.body);
+    return withTx((tx) => mergeSku(tx, req.actor!, body));
   });
 
   app.patch('/skus/:id', { preHandler: app.requirePermission('masterdata.manage') }, async (req) => {
