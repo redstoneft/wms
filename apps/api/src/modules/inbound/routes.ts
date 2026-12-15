@@ -50,6 +50,25 @@ export async function inboundRoutes(app: FastifyInstance) {
     return po;
   });
 
+  // a purchase order nobody received against is taken out of the way (it stays in history; the SAE sync never reopens it)
+  app.post('/purchase-orders/:id/cancel', { preHandler: app.requirePermission('containers.manage') }, async (req) => {
+    const id = zUuid.parse((req.params as { id: string }).id);
+    const body = z.object({ reason: z.string().trim().min(5).max(500) }).parse(req.body);
+    return withTx(async (tx) => {
+      const rows = await tx.$queryRaw<{ id: string; po_number: string; status: string }[]>`SELECT id, po_number, status FROM purchase_orders WHERE id = ${id}::uuid FOR UPDATE`;
+      const po = rows[0];
+      if (!po) throw new NotFoundError('purchase order', id);
+      if (po.status === 'CANCELLED') return { id, po_number: po.po_number, status: 'CANCELLED', already: true };
+      if (po.status !== 'OPEN') throw new RuleError('PO_STATUS', `La orden de compra ${po.po_number} está ${po.status}: ya no se puede cancelar`);
+      const received = await tx.purchase_order_lines.count({ where: { po_id: id, received_qty: { gt: 0n } } });
+      const used = (await tx.containers.count({ where: { po_id: id } })) + (await tx.receipts.count({ where: { po_id: id } }));
+      if (received > 0 || used > 0) throw new RuleError('PO_IN_USE', `La orden de compra ${po.po_number} ya tiene contenedores o recepciones: no se puede cancelar`);
+      await tx.purchase_orders.update({ where: { id }, data: { status: 'CANCELLED' } });
+      await audit(tx, req.actor!, { action: 'po.cancel', entity_type: 'purchase_order', entity_id: id, before: { status: po.status }, after: { status: 'CANCELLED', po_number: po.po_number }, reason: body.reason });
+      return { id, po_number: po.po_number, status: 'CANCELLED', already: false };
+    });
+  });
+
   // ---------------- containers ----------------
   app.get('/containers', { preHandler: app.requirePermission('containers.read') }, async (req) => {
     const q = z.object({ status: z.string().optional(), limit: z.coerce.number().int().min(1).max(500).default(100), offset: z.coerce.number().int().min(0).default(0) }).parse(req.query);

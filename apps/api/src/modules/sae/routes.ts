@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { getDb } from '../../db.js';
-import { compareStock, SAE_ENTITIES, syncAll } from './sync.js';
+import { RuleError } from '../../errors.js';
+import { compareStock, enabledSaeEntities, SAE_ENTITIES, syncAll } from './sync.js';
 import { fetchAll, saeConfig } from './supabase.js';
 
 export async function saeRoutes(app: FastifyInstance) {
@@ -35,13 +36,16 @@ export async function saeRoutes(app: FastifyInstance) {
       source_freshness: { erp_updated_at: erpFresh, raw_synced_at: rawFresh },
       wms_counts: counts[0],
       last_runs: runs,
-      entities: SAE_ENTITIES,
+      entities: enabledSaeEntities(),
     };
   });
 
   app.post('/sae/sync', { preHandler: app.requirePermission('imports.run') }, async (req) => {
     const body = z.object({ entities: z.array(z.enum(SAE_ENTITIES)).min(1).optional() }).parse(req.body ?? {});
-    return { results: await syncAll(req.actor!, 'MANUAL', body.entities ?? SAE_ENTITIES) };
+    const on = enabledSaeEntities();
+    const off = (body.entities ?? []).filter((e) => !on.includes(e));
+    if (off.length) throw new RuleError('SAE_ENTITY_DISABLED', `Esta instalación no copia de SAE: ${off.join(', ')}`);
+    return { results: await syncAll(req.actor!, 'MANUAL', body.entities ?? on) };
   });
 
   app.get('/sae/runs', { preHandler: app.requirePermission('imports.run') }, async (req) => {

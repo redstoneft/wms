@@ -20,6 +20,8 @@ HEALTH_URL="${WMS_HEALTH_URL:-http://127.0.0.1:8081/api/health/ready}"
 PUBLIC_HOST="${WMS_PUBLIC_HOST:-$(grep -E '^ALLOWED_ORIGINS=' "$ROOT/.env.production" 2>/dev/null | cut -d= -f2- | cut -d, -f1 | sed -E 's#^https?://##; s#/.*$##')}"
 BACKUP_MAX_H="${WMS_BACKUP_MAX_H:-8}"        # dumps are written every 6 h
 SYNC_MAX_MIN="${WMS_SYNC_MAX_MIN:-45}"       # the sync runs every 10 min
+# what this installation copies from SAE (purchase orders are off: see SAE_SYNC_ENTITIES in docs/INTEGRATION_SAE.md)
+SYNC_ENTITIES="${WMS_SYNC_ENTITIES:-skus customers suppliers customer_orders}"
 DISK_MAX_PCT="${WMS_DISK_MAX_PCT:-88}"
 CERT_MIN_DAYS="${WMS_CERT_MIN_DAYS:-14}"
 DRY="${WMS_WATCHDOG_DRY:-0}"                 # 1 = print instead of posting
@@ -77,7 +79,8 @@ report backup_offsite "$s" "la copia EXTERNA del respaldo lleva ${h} h sin confi
 if [ "$(sql 'SELECT 1')" = "1" ]; then
   # 5) SAE sync, per entity
   late="$(sql "SELECT COALESCE(string_agg(entity || ' (' || COALESCE(round(extract(epoch FROM now() - last_ok) / 60)::text || ' min', 'nunca') || ')', ', ' ORDER BY entity), '')
-                 FROM (SELECT entity, max(finished_at) FILTER (WHERE status = 'OK') AS last_ok FROM integration_runs WHERE started_at > now() - interval '3 days' GROUP BY entity) x
+                 FROM (SELECT e.entity, (SELECT max(r.finished_at) FROM integration_runs r WHERE r.entity = e.entity AND r.status = 'OK' AND r.started_at > now() - interval '3 days') AS last_ok
+                         FROM unnest(string_to_array('$SYNC_ENTITIES', ' ')) AS e(entity)) x
                 WHERE last_ok IS NULL OR last_ok < now() - interval '$SYNC_MAX_MIN minutes'")"
   [ -z "$late" ] && s=ok || s=bad
   report sae_sync "$s" "la sincronización con SAE lleva más de ${SYNC_MAX_MIN} min sin completarse: $late. Los pedidos y productos nuevos de SAE no están entrando." "la sincronización con SAE volvió a completarse."

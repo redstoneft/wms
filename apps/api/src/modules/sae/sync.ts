@@ -873,6 +873,12 @@ export async function compareStock() {
   };
 }
 
+/** The entities this installation copies from SAE (SAE_SYNC_ENTITIES; purchase orders are off by default). */
+export function enabledSaeEntities(): SaeEntity[] {
+  const on = saeConfig().entities;
+  return SAE_ENTITIES.filter((e) => on.includes(e));
+}
+
 export async function syncAll(ctx: ActorContext, trigger: 'SCHEDULED' | 'MANUAL', entities: readonly SaeEntity[] = SAE_ENTITIES): Promise<SyncResult[]> {
   const out: SyncResult[] = [];
   // master data first so documents can resolve references
@@ -893,7 +899,7 @@ export async function scheduledSaeSync(ctx: ActorContext): Promise<SyncResult[] 
   const lock = await db.$queryRaw<{ ok: boolean }[]>`SELECT pg_try_advisory_lock(hashtext('sae-sync')) AS ok`;
   if (!lock[0]?.ok) return { skipped: 'another instance is syncing' };
   try {
-    return await syncAll(ctx, 'SCHEDULED');
+    return await syncAll(ctx, 'SCHEDULED', enabledSaeEntities());
   } finally {
     await db.$queryRaw`SELECT pg_advisory_unlock(hashtext('sae-sync'))`;
   }

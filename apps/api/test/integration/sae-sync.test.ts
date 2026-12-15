@@ -161,10 +161,13 @@ beforeAll(async () => {
   process.env.SAE_RAW_SUPABASE_URL = `http://127.0.0.1:${port}`;
   process.env.SAE_RAW_SUPABASE_KEY = 'fake-key';
   process.env.SAE_PO_SINCE_DAYS = '60';
+  process.env.SAE_SYNC_ENTITIES = 'skus,customers,suppliers,purchase_orders,customer_orders'; // this suite covers every entity; the default leaves purchase orders out
   sup = await userWithRoles('saesup', ['SUPERVISOR']);
   // the shared test database persists between runs: remove what a previous run imported so counts are deterministic
   await sql(`DELETE FROM settings WHERE key IN ('orders_import_since', 'auto_pick_imported_orders')`);
   await sql(`DELETE FROM orders WHERE source = 'SAE' AND external_ref LIKE 'p-%'`);
+  await sql(`DELETE FROM containers WHERE container_number = 'CONT-EN-USO-1'`);
+  await sql(`DELETE FROM purchase_orders WHERE po_number = 'PO-EN-USO-1'`);
   await sql(`DELETE FROM purchase_orders WHERE external_source = 'SAE'`);
   await sql(`DELETE FROM skus WHERE external_source = 'SAE' AND id NOT IN (SELECT sku_id FROM inventory_balances)`);
   await sql(`DELETE FROM customers WHERE external_source IN ('SAE','PEDIDOS') AND id NOT IN (SELECT customer_id FROM orders)`);
@@ -174,6 +177,7 @@ afterAll(async () => {
   server.close();
   delete process.env.SAE_SUPABASE_URL;
   delete process.env.SAE_RAW_SUPABASE_URL;
+  delete process.env.SAE_SYNC_ENTITIES;
   await closeApp();
 });
 
@@ -402,5 +406,45 @@ describe('SAE → WMS synchronisation', () => {
     expect((await sup.get('/skus/by-barcode/7500462456313')).body).toMatchObject({ sku: { code: '513999' } });
     expect((await sup.get('/skus/by-barcode/TZSP')).body).toMatchObject({ sku: { code: '513999' } });
     expect((await sql<{ is_active: boolean }>(`SELECT is_active FROM skus WHERE code = '513999'`))[0]!.is_active).toBe(true);
+  });
+
+  it('purchase orders are not copied unless the installation asks for them; a cancelled one is out of the way and never reopened', async () => {
+    const po = (await sql<{ id: string }>(`SELECT id FROM purchase_orders WHERE po_number = '0000000337'`))[0]!;
+    const all = process.env.SAE_SYNC_ENTITIES;
+    delete process.env.SAE_SYNC_ENTITIES; // the default of a real installation
+    try {
+      const st = await sup.get('/sae/status');
+      expect(st.body.entities).toEqual(['skus', 'customers', 'suppliers', 'customer_orders']);
+      const asked = await sup.post('/sae/sync', { entities: ['purchase_orders'] });
+      expect(asked.status).toBe(422);
+      expect(JSON.stringify(asked.body)).toContain('SAE_ENTITY_DISABLED');
+      const run = await sup.post('/sae/sync', {});
+      expect(run.status, JSON.stringify(run.body)).toBe(200);
+      expect(run.body.results.map((r: { entity: string }) => r.entity).sort()).toEqual(['customer_orders', 'customers', 'skus', 'suppliers']);
+    } finally {
+      process.env.SAE_SYNC_ENTITIES = all;
+    }
+    // the office takes the purchase order out of the way
+    const picker = await userWithRoles('saepick', ['PICKER']);
+    expect((await picker.post(`/purchase-orders/${po.id}/cancel`, { reason: 'no se usa' })).status).toBe(403);
+    const c = await sup.post(`/purchase-orders/${po.id}/cancel`, { reason: 'el almacén no recibe contra órdenes de compra' });
+    expect(c.body, JSON.stringify(c.body)).toMatchObject({ po_number: '0000000337', status: 'CANCELLED', already: false });
+    expect((await sup.post(`/purchase-orders/${po.id}/cancel`, { reason: 'el almacén no recibe contra órdenes de compra' })).body).toMatchObject({ already: true });
+    expect((await sup.get('/purchase-orders?status=OPEN')).body.some((x: { id: string }) => x.id === po.id)).toBe(false);
+    expect((await sql<{ n: bigint }>(`SELECT count(*) AS n FROM audit_logs WHERE action = 'po.cancel' AND entity_id = $1`, [po.id]))[0]!.n).toBe(1n);
+    // even with purchase orders switched back on, SAE does not reopen it
+    const again = await sup.post('/sae/sync', { entities: ['purchase_orders'] });
+    expect(again.body.results[0]).toMatchObject({ status: 'OK', created: 0, updated: 0, skipped: 1 });
+    expect((await sql<{ status: string }>(`SELECT status FROM purchase_orders WHERE id = $1::uuid`, [po.id]))[0]!.status).toBe('CANCELLED');
+    // a purchase order with a container on it cannot be cancelled
+    const sup30 = (await sql<{ id: string }>(`SELECT id FROM suppliers WHERE code = '30'`))[0]!;
+    const used = (await sql<{ id: string }>(`INSERT INTO purchase_orders (po_number, supplier_id) VALUES ('PO-EN-USO-1', $1::uuid) ON CONFLICT (po_number) DO UPDATE SET status = 'OPEN' RETURNING id`, [sup30.id]))[0]!;
+    await sql(`INSERT INTO containers (container_number, po_id) VALUES ('CONT-EN-USO-1', $1::uuid) ON CONFLICT (container_number) DO UPDATE SET po_id = EXCLUDED.po_id`, [used.id]);
+    const no = await sup.post(`/purchase-orders/${used.id}/cancel`, { reason: 'prueba con contenedor' });
+    expect(no.status).toBe(422);
+    expect(JSON.stringify(no.body)).toContain('PO_IN_USE');
+    // leave nothing behind: the shared test database persists between runs
+    await sql(`DELETE FROM containers WHERE container_number = 'CONT-EN-USO-1'`);
+    await sql(`DELETE FROM purchase_orders WHERE po_number = 'PO-EN-USO-1'`);
   });
 });

@@ -56,6 +56,7 @@ services:
       SAE_RAW_SUPABASE_KEY: ${SAE_RAW_SUPABASE_KEY:-}
       SAE_PO_SINCE_DAYS: ${SAE_PO_SINCE_DAYS:-60}
       SAE_SYNC_INTERVAL_MINUTES: ${SAE_SYNC_INTERVAL_MINUTES:-30}
+      SAE_SYNC_ENTITIES: ${SAE_SYNC_ENTITIES:-}
     volumes:
       - wms_uploads:/data/uploads
     ports:

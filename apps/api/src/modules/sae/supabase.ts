@@ -16,7 +16,12 @@ export interface SaeConfig {
   raw: SaeSource | null;
   poSinceDays: number;
   intervalMinutes: number;
+  /** what is copied from SAE. Purchase orders are off unless SAE_SYNC_ENTITIES names them: the warehouse receives without them. */
+  entities: string[];
 }
+
+const ALL_ENTITIES = ['skus', 'customers', 'suppliers', 'purchase_orders', 'customer_orders'];
+const DEFAULT_ENTITIES = ['skus', 'customers', 'suppliers', 'customer_orders'];
 
 export function saeConfig(): SaeConfig {
   const erpUrl = process.env.SAE_SUPABASE_URL?.trim();
@@ -28,7 +33,14 @@ export function saeConfig(): SaeConfig {
     raw: rawUrl && rawKey ? { url: rawUrl.replace(/\/+$/, ''), key: rawKey } : null,
     poSinceDays: Math.max(1, Number(process.env.SAE_PO_SINCE_DAYS ?? 60) || 60),
     intervalMinutes: Math.max(0, Number(process.env.SAE_SYNC_INTERVAL_MINUTES ?? 30) || 0),
+    entities: enabledEntities(),
   };
+}
+
+function enabledEntities(): string[] {
+  const asked = (process.env.SAE_SYNC_ENTITIES ?? '').split(/[\s,]+/).map((x) => x.trim().toLowerCase()).filter(Boolean);
+  const valid = ALL_ENTITIES.filter((e) => asked.includes(e));
+  return valid.length ? valid : DEFAULT_ENTITIES;
 }
 
 export function requireSource(src: SaeSource | null, name: string): SaeSource {

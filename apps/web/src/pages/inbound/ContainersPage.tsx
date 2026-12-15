@@ -68,7 +68,7 @@ function CreateContainerDrawer({ open, onClose }: { open: boolean; onClose: () =
   const toast = useToast();
   const suppliers = useQuery({ queryKey: ['suppliers'], queryFn: () => masterdataApi.parties('suppliers', { limit: 500 }), enabled: open });
   const carriers = useQuery({ queryKey: ['carriers'], queryFn: () => masterdataApi.parties('carriers', { limit: 500 }), enabled: open });
-  const pos = useQuery({ queryKey: ['purchase-orders'], queryFn: () => inboundApi.purchaseOrders({ limit: 200 }), enabled: open });
+  const pos = useQuery({ queryKey: ['purchase-orders'], queryFn: () => inboundApi.purchaseOrders({ status: 'OPEN', limit: 200 }), enabled: open });
   const docks = useQuery({ queryKey: ['locations', 'RECEIVING'], queryFn: () => layoutApi.locations({ type: 'RECEIVING', limit: 100 }), enabled: open });
   const [f, setF] = useState({ container_number: '', supplier_id: '', po_id: '', carrier_id: '', bl_number: '', seal_number: '', plates: '', driver_name: '', scheduled_at: '', dock_location_id: '', notes: '' });
   const m = useMutation({
