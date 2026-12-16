@@ -240,9 +240,20 @@ Se unen con `POST /api/skus/merge` `{ from_code, into_code, reason }` (permiso `
 * Solo se puede unir una clave **sin existencia y sin movimientos**. Si ya tiene mercancía, primero se pasa con un conteo.
 * Si las dos claves dicen distinta cantidad por caja, no se unen hasta corregir el empaque.
 * Las órdenes de compra abiertas sin recepciones y los pedidos que nadie ha empezado pasan a la clave que queda.
-* Los pedidos **ya en proceso** no se tocan: la respuesta los lista (`orders_in_process`) para corregirlos uno por uno con *Ajustar cantidades*.
+* Los pedidos **ya en proceso** no se tocan: la respuesta los lista (`orders_in_process`) para corregirlos uno por uno (ver *Pedido entregado que no se surtió en sistema*).
 * Las solicitudes de conteo que estaban esperando decisión se corrigen solas: lo contado con la clave duplicada se suma al producto que queda; si con eso ya no hay diferencia, la solicitud se cierra.
 * Queda en bitácora como `sku.merge` con el motivo.
+
+## PEDIDO ENTREGADO QUE NO SE SURTIÓ EN SISTEMA (supervisor o administrador)
+
+Pasa cuando el pedido salió completo pero el sistema no dejó surtir alguna línea (por ejemplo, se capturó con una clave en ceros que después se unió a la que sí tiene existencia). La mercancía ya no está, pero las tarimas de donde salió siguen "llenas" en sistema y el pedido sigue abierto.
+
+1. Se ubican las tarimas de donde salió (un conteo de esas tarimas lo dice: les falta justo lo entregado).
+2. Se registra el surtido con `POST /api/orders/delivered-picks` `{ order_id, reason, picks: [{ sku_code, lpn_code, qty }] }` (permisos `picking.assign` y `orders.manage`). Cada renglón es un surtido normal: las piezas pasan de la tarima indicada a una tarima de salida del pedido. Las líneas capturadas con una clave ya unida pasan solas al producto que queda. No cambia lo pedido, no se puede registrar más de lo que al pedido le falta ni más de lo que la tarima tiene, y no se usa si el pedido tiene una tarea de surtido abierta.
+3. El pedido queda **Surtido** y se cierra con **Embarcar** como cualquier otro.
+4. Las solicitudes de conteo de esas tarimas se revisan: si con el surtido ya cuadran, se rechazan con el motivo (no hay nada que ajustar).
+
+Queda en bitácora como `order.delivered_picks_registered` con el motivo, las tarimas y las piezas.
 
 ## NUEVA TAREA (el operador crea su propia tarea)
 

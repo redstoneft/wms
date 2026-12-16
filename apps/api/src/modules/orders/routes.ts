@@ -6,6 +6,7 @@ import { getDb, withTx } from '../../db.js';
 import { fingerprint, runIdempotent } from '../../lib/idempotency.js';
 import * as svc from './service.js';
 import * as ship from './shipping.js';
+import { registerDeliveredPicks } from './delivered.js';
 import { reopenPicking } from '../wm-tasks/service.js';
 
 export async function orderRoutes(app: FastifyInstance) {
@@ -91,6 +92,16 @@ export async function orderRoutes(app: FastifyInstance) {
   app.post('/orders/cancel', { preHandler: app.requirePermission('orders.manage') }, async (req) => {
     const body = zCancelOrder.extend({ authorization_id: zUuid.optional() }).parse(req.body);
     return withTx((tx) => svc.cancelOrder(tx, req.actor!, body));
+  });
+
+  /** Office: the order already left; register from which pallets the delivered pieces came (normal pick, idempotent). Then confirm it with "Embarcar". */
+  app.post('/orders/delivered-picks', { preHandler: app.requirePermission('picking.assign') }, async (req, reply) => {
+    const body = z
+      .object({ order_id: zUuid, reason: z.string().trim().min(5).max(400), picks: z.array(z.object({ sku_code: z.string().trim().min(1).max(64), lpn_code: z.string().trim().min(1).max(40), qty: z.coerce.number().int().positive() })).min(1).max(100) })
+      .parse(req.body);
+    const r = await runIdempotent(req.actor!, fingerprint('POST', '/orders/delivered-picks', body), async (tx) => ({ status: 200, body: await registerDeliveredPicks(tx, req.actor!, { ...body, picks: body.picks.map((p) => ({ ...p, qty: BigInt(p.qty) })) }) }));
+    if (r.replayed) reply.header('Idempotent-Replayed', 'true');
+    return r.body;
   });
 
   // ---- second stage of picking: the picker confirms the order left the warehouse ----
